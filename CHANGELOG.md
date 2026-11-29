@@ -6,6 +6,7 @@ uses [semantic versioning](https://semver.org/). Each release's section is also 
 ## [Unreleased]
 
 ### Added
+- **One environment pool for all machines:** `bhote env set/unset/rm` travel through kharka (`bhote.envs/NAME`), so Mac and Omarchy have the same environments (variable → secret name). Values and folder bindings stay per machine.
 - **Every name from Middle-earth has a colour of its own** (from its place in the ring, the same on every machine): the name badge of an agent card and the agent badge of a stash match; a pane code (w2:a1) stays grey.
 - **Agent cards: the countdown after finishing lasts 10 minutes** (was 30 s), right behind the name: minutes while it is long ("24m"), then "9m 40s", and seconds in the last minute. An agent that has been looked at (its pane has the focus) is seen: it gets no countdown.
 - **Stash entries are top-aligned:** the number, the text, the agent badge and the menu button sit at the top of the cell.

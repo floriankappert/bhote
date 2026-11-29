@@ -777,8 +777,63 @@ def default_vars():
     return res
 
 
+ENV_COLL = "bhote.envs"
+
+
+def _kharka(args, inp=None):
+    """kharka CLI of this machine ($KHARKA, else the setting KHARKA, else the PATH); None when it is missing or the daemon does not answer."""
+    try:
+        r = subprocess.run([os.environ.get("KHARKA") or cfg_get("KHARKA") or "kharka"] + args, input=inp, capture_output=True, timeout=6)
+        return r.stdout if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def sync_envs():
+    """The shared pool: the variable -> secret-name references of every environment travel through kharka (bhote.envs/NAME, flat strings:
+    updated, deleted, v.VAR=SECRET). The newer 'updated' wins. Stays on each machine: the folders (dirs) and the values of the secrets.
+    A first contact (an environment never synced) merges both sides (local wins on a clash) instead of overwriting. Silent when kharka is away."""
+    out = _kharka(["ls", ENV_COLL, "--entries"])
+    if out is None: return False
+    remote = {}
+    for line in out.decode("utf-8", "replace").splitlines():
+        try: j = json.loads(line); n = j["key"].split("/", 1)[1]; v = j["value"]
+        except (ValueError, KeyError, IndexError, TypeError): continue
+        if NAME_RE.match(n) and isinstance(v, dict) and all(isinstance(x, str) for x in v.values()): remote[n] = v
+    with Index():                     # (the lock of the index also serializes writers of envs.json)
+        es = load_envs(); changed = False; push = {}
+        for n, r in remote.items():
+            ru = int(r.get("updated", "0") or 0) if str(r.get("updated", "0")).isdigit() else 0
+            rvars = {k[2:]: s for k, s in r.items() if k.startswith("v.") and NAME_RE.match(k[2:])}
+            l = es.get(n)
+            if r.get("deleted") == "1":
+                if l is not None and l.get("synced") and int(l.get("updated", 0)) <= ru: del es[n]; changed = True
+                elif l is not None and (not l.get("synced") or int(l.get("updated", 0)) > ru): push[n] = l
+                continue
+            if l is None: es[n] = {"vars": rvars, "dirs": [], "updated": ru, "synced": True}; changed = True
+            elif not l.get("synced"):
+                l["vars"] = {**rvars, **l.get("vars", {})}; l["updated"] = int(time.time()); l["synced"] = True; push[n] = l; changed = True
+            elif ru > int(l.get("updated", 0)): l["vars"] = rvars; l["updated"] = ru; changed = True
+            elif ru < int(l.get("updated", 0)): push[n] = l
+        for n, l in es.items():
+            if n not in remote: push[n] = l
+        for n, l in push.items():
+            val = {"updated": str(int(l.get("updated", 0)) or int(time.time()))}
+            for var, sec in l["vars"].items(): val["v." + var] = sec
+            if _kharka(["put", f"{ENV_COLL}/{n}", "-"], json.dumps(val).encode()) is not None:
+                if not l.get("synced") or int(l.get("updated", 0)) == 0: l["synced"] = True; l["updated"] = int(val["updated"]); changed = True
+        if changed: save_envs(es)
+    return True
+
+
+def _env_tombstone(name):
+    _kharka(["put", f"{ENV_COLL}/{name}", "-"], json.dumps({"deleted": "1", "updated": str(int(time.time()))}).encode())
+
+
 def cmd_env(a):
-    es = load_envs(); sub = a.sub
+    sub = a.sub
+    if sub in ("ls", "set", "unset", "rm", "run") and not os.environ.get("BHOTE_ENV_SYNC") == "off": sync_envs()
+    es = load_envs()
     if sub == "ls":
         rows = [{"name": n, "vars": e["vars"], "dirs": e.get("dirs", [])} for n, e in sorted(es.items())]
         if a.json: print(json.dumps(rows)); return
@@ -793,14 +848,14 @@ def cmd_env(a):
             if not NAME_RE.match(var): raise Fail(f"{var}: not a variable name")
             if sec not in ix: raise Fail(f"{sec}: no such secret (bhote secret ls)")
             e["vars"][var] = sec
-        save_envs(es); print(f"{a.name}: " + ", ".join(f"{k}={v}" for k, v in e["vars"].items()))
+        e["updated"] = int(time.time()); save_envs(es); sync_envs(); print(f"{a.name}: " + ", ".join(f"{k}={v}" for k, v in e["vars"].items()))
     elif sub == "unset":
         e = es.get(a.name) or (_ for _ in ()).throw(Fail(f"no environment {a.name}"))
         for v in a.rest: e["vars"].pop(v, None)
-        save_envs(es); print(f"{a.name}: " + ", ".join(e["vars"]))
+        e["updated"] = int(time.time()); save_envs(es); sync_envs(); print(f"{a.name}: " + ", ".join(e["vars"]))
     elif sub == "rm":
         if es.pop(a.name, None) is None: raise Fail(f"no environment {a.name}")
-        save_envs(es); print(f"{a.name}: removed")
+        save_envs(es); _env_tombstone(a.name); print(f"{a.name}: removed")
     elif sub in ("bind", "unbind"):
         e = es.get(a.name) or (_ for _ in ()).throw(Fail(f"no environment {a.name}"))
         d = os.path.realpath(os.path.expanduser(a.rest[0] if a.rest else os.getcwd()))

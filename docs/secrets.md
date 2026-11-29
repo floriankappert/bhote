@@ -20,9 +20,14 @@ request. `bhote secret` keeps keys in a store, shows them only masked, and gives
 | `bhote secret import --config [--migrate]` | Stores the secrets of the bhote config (`CIRCLECI_TOKEN`). The config value keeps working; `bhote config set CIRCLECI_TOKEN secret:CIRCLECI_TOKEN` points the config at the store (the daemon understands that after `bhote ship`; run `--migrate` only then). |
 | `bhote secret purge-context [--dry-run]` | Replaces each verified value in the Claude profiles with `«secret:NAME#fp»`. See below. |
 | `bhote secret machines [--json]` | Read-only matrix machine × secret: present, missing, different (by fingerprint). Nothing is sent between machines; 1Password does that. |
-| `bhote env set NAME VAR=SECRET…` · `unset` · `rm` · `ls` | Named sets of variables that point at secrets (`~/.config/bhote/envs.json`: references only, nothing in a repo). |
+| `bhote env set NAME VAR=SECRET…` · `unset` · `rm` · `ls` | Named sets of variables that point at secrets (`~/.config/bhote/envs.json`: references only, nothing in a repo). **One pool for all machines:** the sets travel through kharka (`bhote.envs/NAME`, see below). |
 | `bhote env bind NAME [dir]` · `unbind` · `which` | An environment for a folder (and below it). |
 | `bhote env run [NAME] -- cmd` | Runs `cmd` with the variables. Without NAME (or `--auto`) the environment bound to the current folder; none bound: every secret with a name of its own (not a `_xxxx` hash suffix, not `ANTHROPIC_API_KEY`) as the variable of that name, in any folder (`BHOTE_ENV_DEFAULT=off` turns that off). |
+
+**Shared pool.** `env set/unset/rm` write the set to kharka (`bhote.envs/NAME`: flat strings `updated`, `v.VAR=SECRET`, `deleted`), and `env ls/run` and every change first take what the other machines
+wrote; the newer `updated` wins, a first contact merges both sides (local wins on a clash), `env rm` leaves a tombstone. Shared are only the references (variable → secret name). **Not shared:** the values (each machine has its own store; 1Password
+moves them, `bhote secret machines` shows what is missing) and the folder bindings (`env bind`: paths differ per machine). Without a kharka daemon everything works locally and syncs at the next call; `BHOTE_ENV_SYNC=off` turns it off.
+A strict hub needs `[collections."bhote.envs"]` (`kind = "record"`, object of strings) like the collections in [data-and-sync](data-and-sync.md).
 
 `ENV_INJECT on`: a headless agent started from the panel runs through `bhote env run --auto`; a service in `servers.json` with `"env": "NAME"` gets that environment.
 Default off.
