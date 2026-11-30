@@ -235,6 +235,21 @@ function postStages(proj) {
   return proj?.stages?.length ? proj.stages : ["Deploy"];
 }
 
+// The next departure of the merge train: the times of its Train stage ("Train (07:00, 12:00, 16:00, 22:00)"), in the time of this machine.
+function nextTrainInfo(proj) {
+  const l = postStages(proj).find((x) => x.split(" (")[0] === "Train") ?? "";
+  const times = [...l.matchAll(/(\d{1,2}):(\d{2})/g)].map((m) => Number(m[1]) * 60 + Number(m[2])).sort((a, b) => a - b);
+  if (!times.length) return null;
+  const d = new Date(), now = d.getHours() * 60 + d.getMinutes();
+  const at = times.find((x) => x > now) ?? times[0] + 1440, dm = at - now;
+  const hh = String(Math.floor((at % 1440) / 60)).padStart(2, "0"), mm = String(at % 60).padStart(2, "0");
+  return { at: `${hh}:${mm}`, in: dm >= 60 ? `${Math.floor(dm / 60)} h ${dm % 60} min` : `${dm} min` };
+}
+function nextTrain(proj) {
+  const n = nextTrainInfo(proj);
+  return n ? `waits for the train at ${n.at} · in ${n.in}` : "waits for the next train";
+}
+
 // o: hasPR, tests (ok | failed | running | none | waiting), merged, target (the branch it is merged into), off (deployments not watched),
 //    builds (the builds of the merged pull request: { state }), at / now (a run on a deploy branch: the post stage it is at, and its state)
 function runbookStages(proj, o) {
@@ -245,7 +260,7 @@ function runbookStages(proj, o) {
   const kind = (l) => l.split(" (")[0];
   const pending = post.findIndex((l) => kind(l) === "Approval") >= 0 && bs.some((b) => b.state === "approval") ? post.findIndex((l) => kind(l) === "Approval") : -1;
   const busy = bs.some((b) => b.state === "failed") ? "failed" : bs.some((b) => b.state === "running") ? "running" : "";
-  const first = post.findIndex((l) => !["Approval", "Release", "Merge"].includes(kind(l)));   // the stage a running or failed build is for
+  const first = post.findIndex((l) => !["Approval", "Release", "Merge", "Train"].includes(kind(l)));   // the stage a running or failed build is for (a Train only waits for its departure)
   // a build of the merged pull request that finished well: the stages up to and including the first environment (Build + Deploy, or Staging) are done
   const envAt = post.findIndex((l) => ["Deploy", "Staging", "Production"].includes(kind(l)));
   const doneTo = o.merged && !o.off && !busy && pending < 0 && bs.some((b) => b.state === "ok") ? envAt : -1;
@@ -265,6 +280,8 @@ function runbookStages(proj, o) {
       else if (i <= doneTo && kind(l) !== "Release") state = "ok";
     }
     const m = /^Merge \((.+)\)$/.exec(l);   // (a second merge, e.g. develop into main: Merge → main)
+    if (o.train && kind(l) === "Train") state = o.train.state;   // (the merge train knows where the pull request is: waiting, under way, done, or left out)
+    else if (o.train && o.train.state !== "ok" && i > post.findIndex((x) => kind(x) === "Train")) state = "waiting";   // (nothing after the train starts before it has gone)
     stages.push(m ? { name: "Merge", target: m[1], state } : { name: l, state });
   });
   return stages;
@@ -275,7 +292,7 @@ function runbookStages(proj, o) {
 // Build (Docker) + Deploy = Deploy; Merge into main + Approval + Production = Production. The state of a phase: failed if a stage failed, under way
 // (running) if one runs or waits for approval, done when all are done, else open.
 function runbookPhases(stages) {
-  const ENV = new Set(["Deploy", "Staging", "Production", "Release"]);
+  const ENV = new Set(["Deploy", "Staging", "Production", "Release", "Train"]);   // (a Train: the merge train that carries what is merged to the deploy branch, its own circle)
   const groups = [];
   const add = (name, note, parts) => groups.push({ name, note, parts });
   const kind = (x) => x.name.split(" (")[0];
@@ -326,7 +343,7 @@ function runOf(r) {
 }
 
 const DEFAULT_IGNORE = [/^codecov\/.*$/i];   // (until the settings are read: PR_CHECKS_IGNORE defaults to codecov/*)
-const PR_FIELDS = "number,title,headRefName,headRefOid,baseRefName,url,isDraft,state,mergedAt,reviewDecision,statusCheckRollup,updatedAt";
+const PR_FIELDS = "number,title,headRefName,headRefOid,baseRefName,url,isDraft,state,mergedAt,reviewDecision,statusCheckRollup,updatedAt,mergeCommit,labels";
 
 // --- the shared API cache ----------------------------------------------------------------------------------------------------------
 // Every gh call for pull requests and CI goes through cachedGh: one file per request in ~/.cache/bhote/api, the same names and format as
@@ -643,6 +660,7 @@ export default class Bhote extends View {
     this.loading = false;
     this.projects = [];
     this.prs = [];
+    this.trains = [];       // the merge train of a project: { project, slug, riders: [{ number, title, author }], carrier: { number, url, title, checks } | null }
     this.builds = [];
     this.prLoading = false;
     this.prAt = 0;
@@ -2395,7 +2413,7 @@ export default class Bhote extends View {
     path.push(btn(`st-add-${pr.id}`, this.setAdd[pr.id] ? "Cancel" : "＋ Stage", (_e, cx) => { this.setAdd[pr.id] = !this.setAdd[pr.id]; this.setPick[pr.id] = null; cx.notify(); }));
 
     // adding a stage: pick a type; the ones with a detail ask for it
-    const types = [["Build", "image or artifact, e.g. Docker"], ["Deploy", ""], ["Staging", ""], ["Production", ""], ["Approval", ""], ["Merge", "target branch, e.g. main"], ["Release", "how, e.g. Capistrano"], ["custom", ""]];
+    const types = [["Build", "image or artifact, e.g. Docker"], ["Deploy", ""], ["Staging", ""], ["Production", ""], ["Approval", ""], ["Merge", "target branch, e.g. main"], ["Release", "how, e.g. Capistrano"], ["Train", "departures, e.g. 07:00 12:00 16:00 22:00"], ["custom", ""]];
     const pick = this.setPick[pr.id];
     const adder = !this.setAdd[pr.id] ? [] : [v_flex().gap(10).p(12).rounded(10).bg(t.chrome).border(1).border_color(t.border)
       .child(h_flex().gap(6).flex_wrap().children(types.map(([ty, hint]) => { const c = color(ty === "custom" ? "x" : ty), on = pick === ty;
@@ -3569,6 +3587,7 @@ export default class Bhote extends View {
       await this.cfgPromise;
       const out = [];
       const builds = [];
+      const trains = [];
       const reviewReqs = [];   // pull requests of others that ask the user for a review
       const baseCache = new Map();
       // the runs of the base branch (GitHub Actions), once per branch: was a workflow broken there, and is it green again?
@@ -3601,6 +3620,23 @@ export default class Bhote extends View {
               const rr = await cachedGh(["pr", "list", "-R", slug, "--search", "review-requested:@me", "--state", "open", "--limit", "20", "--json", "number,title,url,author,isDraft"]);
               for (const q of JSON.parse(rr.stdout)) if (!q.isDraft) reviewReqs.push({ project: p.title, slug, number: q.number, title: q.title, url: q.url, author: q.author?.login ?? "" });
             } catch (_e) { /* no review requests known */ }
+            // The merge train (a project with a Train stage): the open carrier pull requests (train/<time>-<n> into main) mean a trip is under way
+            const trainOn = postStages(p).some((l) => l.split(" (")[0] === "Train";
+            const mainBr = p.deployBranches[p.deployBranches.length - 1] || "main";
+            let carriers = [];
+            if (trainOn) try { carriers = JSON.parse((await cachedGh(["pr", "list", "-R", slug, "--state", "open", "--base", mainBr, "--search", "head:train/", "--limit", "5", "--json", "number,url,title,statusCheckRollup"])).stdout); } catch (_e) { /* no trip known */ }
+            // the riders of the next trip: the pull requests merged into develop since the last one (the merge commits between main and develop, whoever merged them)
+            if (trainOn) {
+              let riders = [];
+              try {
+                const cs = JSON.parse((await cachedGh(["api", `repos/${slug}/compare/${mainBr}...develop`, "--jq", '[.commits[] | select(.commit.message | startswith("Merge pull request")) | {m: (.commit.message | split("\n")), a: .author.login}]'])).stdout);
+                riders = cs.map((c) => { const n = /^Merge pull request #(\d+)/.exec(c.m[0]); return n ? { number: Number(n[1]), title: (c.m.slice(1).find((x) => x.trim()) ?? "").trim(), author: c.a ?? "" } : null; }).filter(Boolean).reverse();
+              } catch (_e) { /* develop not known: no riders shown */ }
+              const car = carriers[0];
+              const cks = car ? (car.statusCheckRollup ?? []).map(checkOf).filter((c) => this.checkKept(c)) : [];
+              if (car) this.observeChecks(p.title, cks);
+              trains.push({ project: p.title, slug, riders, carrier: car ? { number: car.number, url: car.url, title: car.title, checks: cks } : null });
+            }
             const heads = new Set();
             for (const q of list) {
               const merged = q.state === "MERGED" ? Math.floor(Date.parse(q.mergedAt) / 1000) : 0;
@@ -3620,7 +3656,17 @@ export default class Bhote extends View {
                   if (broke && wf.some((r) => r.ok && r.t > broke.t)) { c.state = "solved"; c.solvedOn = q.baseRefName; }
                 }
               }
-              out.push({ kind: "pr", project: p.title, slug, number: q.number, title: q.title, branch: q.headRefName, sha: q.headRefOid ?? "", base: q.baseRefName, url: q.url, draft: !!q.isDraft, merged, updated: Math.floor(Date.parse(q.updatedAt) / 1000) || 0, review: q.reviewDecision || "", checks });
+              // A pull request merged into a branch that is not deployed (develop) waits for the train: failed (label train-failed), done (its merge commit is on
+              // the deploy branch), under way (a carrier pull request is open) or waiting for the next departure
+              let train = null;
+              if (trainOn && merged && !p.deployBranches.includes(q.baseRefName)) {
+                const sha = q.mergeCommit?.oid ?? "";
+                let onMain = false;
+                if (sha) try { onMain = ["behind", "identical"].includes((await cachedGh(["api", `repos/${slug}/compare/${mainBr}...${sha}`, "--jq", ".status"])).stdout.trim()); } catch (_e) { /* not known: it waits */ }
+                const failedLabel = (q.labels ?? []).some((l) => l.name === "train-failed");
+                train = { state: failedLabel ? "failed" : onMain ? "ok" : carriers.length ? "running" : "waiting", carrier: carriers[0]?.number ?? 0 };
+              }
+              out.push({ kind: "pr", train, project: p.title, slug, number: q.number, title: q.title, branch: q.headRefName, sha: q.headRefOid ?? "", base: q.baseRefName, url: q.url, draft: !!q.isDraft, merged, updated: Math.floor(Date.parse(q.updatedAt) / 1000) || 0, review: q.reviewDecision || "", checks });
             }
             const deploys = !this.deployOff.has(p.title);   // a project that is not deployed through CI has no builds and pipelines to show here
             // the builds that run now on any open pull request (also those of other people): they are what a deployment hangs on
@@ -3696,6 +3742,7 @@ export default class Bhote extends View {
           }
         }
         this.prs = out;
+        this.trains = trains;
         this.builds = builds;
         this.reviewReqs = reviewReqs;
         if (this.side === "right") this.recordDeploys();
@@ -3810,7 +3857,7 @@ export default class Bhote extends View {
     const has = (st) => pr.checks.some((c) => c.state === st);
     const tests = has("failed") ? "failed" : has("running") ? "running" : has("ok") ? "ok" : "none";
     const builds = this.builds.filter((b) => b.title.includes(`#${pr.number}`) && b.project === pr.project);
-    return runbookStages(proj, { hasPR: pr.kind === "pr", tests, merged: !!pr.merged, target: pr.base, off: this.deployOff.has(pr.project), builds });
+    return runbookStages(proj, { hasPR: pr.kind === "pr", tests, merged: !!pr.merged, target: pr.base, off: this.deployOff.has(pr.project), builds, train: pr.train });
   }
 
   // The path as a strip: an icon and a name for each stage, joined by short lines; the stage the work is at stands out. The strip has a border
@@ -3862,6 +3909,44 @@ export default class Bhote extends View {
     return runbookStages(proj, { hasPR: true, tests: now, merged: false, target: proj.deployBranches[0] ?? "" });
   }
 
+  // The merge train of a project as one object: the carrier pull request that is on its way (its checks, one run for everybody) or the next departure, and the
+  // pull requests that ride along. They share one fate: one run, one bisect.
+  trainCard(t, tr) {
+    const car = tr.carrier, proj = this.projects.find((q) => q.title === tr.project);
+    const by = (st) => (car?.checks ?? []).filter((c) => c.state === st);
+    const failed = by("failed"), running = by("running"), ok = by("ok");
+    const color = !car ? t.dim : failed.length ? t.blocked : running.length ? t.working : ok.length ? t.done : t.dim;
+    const next = nextTrainInfo(proj);
+    const head = car ? `Train under way · #${car.number}` : next ? `Next train ${next.at} · in ${next.in}` : "Next train";
+    const url = car?.url ?? `https://github.com/${tr.slug}/compare/main...develop`;
+    const id = `train-${tr.project}`;
+    return h_flex().id(id).bg(t.surface).border(1).border_color(failed.length ? "#a8162e" : t.border).rounded(8).mx(8).mb(6)
+      .hover((x) => x.bg(t.raised)).on_click(this.guard(() => this.open(url)))
+      .child(div().w(3).flex_none().rounded(2).my(6).ml(6).bg(color))
+      .child(v_flex().flex_1().min_w(0).gap(3).px(10).py(8)
+        .child(h_flex().gap(7).items_center()
+          .child(this.icon(t, "workflow", color === t.dim ? t.muted : color, 15))
+          .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(head))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(tr.project)))
+        .when(car && running.length > 0, (el) => {
+          const e = this.checkEstimate(car.checks);
+          return el.child(h_flex().gap(8).items_center().text_size(11).text_color(t.working)
+            .child(progress(t, e.frac ?? 0, failed.length ? t.blocked : t.working))
+            .child(div().child(`${e.finished}/${e.total} checks`))
+            .when(e.remain != null, (r) => r.child(div().text_color(t.muted).child(left(e.remain)))));
+        })
+        .when(car && !running.length && car.checks.length > 0, (el) => el.child(h_flex().gap(12).text_size(12)
+          .child(h_flex().gap(4).items_center().text_color(t.done).child(this.icon(t, "ok", t.done, 14)).child(String(ok.length)))
+          .when(failed.length > 0, (e) => e.child(h_flex().gap(4).items_center().text_color(t.blocked).child(this.icon(t, "failed", t.blocked, 14)).child(String(failed.length))))))
+        .children(failed.slice(0, 3).map((c) => h_flex().gap(6).pl(2).items_center().text_size(11).text_color(t.blocked).child(this.icon(t, "failed", t.blocked, 14)).child(div().flex_1().min_w(0).truncate().child(c.name))))
+        .child(div().text_size(11).text_color(t.dim).child(tr.riders.length ? `${tr.riders.length} pull request${tr.riders.length === 1 ? "" : "s"} on board` : "no pull request on board"))
+        .children(tr.riders.slice(0, 8).map((r) => h_flex().gap(6).pl(2).text_size(11).text_color(t.muted)
+          .child(div().flex_none().text_color(t.dim).child(`#${r.number}`))
+          .child(div().flex_1().min_w(0).truncate().child(r.title))
+          .child(div().flex_none().text_color(t.dim).child(r.author))))
+        .when(tr.riders.length > 8, (el) => el.child(div().pl(2).text_size(11).text_color(t.dim).child(`and ${tr.riders.length - 8} more`))));
+  }
+
   prCard(t, id, pr, o = {}) {
     const by = (st) => pr.checks.filter((c) => c.state === st);
     const failed = by("failed"), running = by("running"), ok = by("ok");
@@ -3891,7 +3976,10 @@ export default class Bhote extends View {
           .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(pr.title))
           .child(this.optionsBtn(t, `op-${id}`, items)))
         .child(div().truncate().text_size(11).text_color(t.muted).child(`⎇ ${pr.branch} · ${pr.project}`))
-        .when(pr.kind === "pr" && !pr.merged, (el) => el.child(this.stageRow(t, pr)))
+        .when(pr.kind === "pr" && (!pr.merged || pr.train), (el) => el.child(this.stageRow(t, pr)))
+        .when(pr.train?.state === "waiting", (el) => el.child(div().text_size(11).text_color(t.dim).child(nextTrain(this.projects.find((q) => q.title === pr.project)))))
+        .when(pr.train?.state === "running", (el) => el.child(div().text_size(11).text_color(t.working).child(pr.train.carrier ? `on the train · carrier #${pr.train.carrier}` : "on the train")))
+        .when(pr.train?.state === "failed", (el) => el.child(div().text_size(11).text_color(t.blocked).child("left out by the train (train-failed): open a new pull request with the fix")))
         .when(pr.checks.length > 0 && running.length > 0, (el) => {
           const e = this.checkEstimate(pr.checks);
           return el.child(h_flex().gap(8).items_center().text_size(11).text_color(t.working)
@@ -3969,6 +4057,7 @@ export default class Bhote extends View {
     const f = this.prFilter();
     const all = f.size ? this.prs.filter((x) => f.has(x.project)) : this.prs;
     this.enterBegin("prs", all.map((x) => `${x.project}|${x.kind}|${x.number || x.branch}`));
+    for (const tr of this.trains.filter((x) => (!f.size || f.has(x.project)) && (x.carrier || x.riders.length))) rows.push(this.trainCard(t, tr));
     const open = all.filter((x) => x.kind === "pr" && !x.merged);
     const branches = all.filter((x) => x.kind === "branch");
     const merged = all.filter((x) => x.merged).sort((a, b) => b.merged - a.merged);
