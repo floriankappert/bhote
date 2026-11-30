@@ -3193,8 +3193,7 @@ export default class Bhote extends View {
             .bg(sel ? t.selected : glow ? tint(t.accent, glow, t.chrome) : "#00000000")
             .child(v_flex().ml(3).w(8).h_full().flex_none().items_center()
               .child(line(i > 0)).child(div().w(8).h(8).rounded(4).flex_none().bg(isBase ? t.chrome : isHead || sel ? t.accent : t.dim).border(sel ? 2 : isBase ? 1 : 0).border_color(isBase ? t.dim : t.foreground)).child(line(i < disp.length - 1)))
-            .child(div().pl(5).w(66).flex_none().truncate().text_size(11).text_color(isBase ? t.dim : t.accent).child(x.hash))
-            .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(isBase ? t.dim : isHead ? t.foreground : t.muted).child(isBase ? (x.more ? `${x.more} earlier · from ${x.ref || "base"}` : `from ${x.ref || "base"} · ${x.subject}`) : x.subject))
+            .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(isBase ? t.dim : isHead ? t.foreground : t.muted).child(isBase ? (x.more ? `${x.more} earlier · from ${x.ref || "base"}` : `from ${x.ref || "base"} · ${x.subject}`) : x.subject.replace(/^[A-Za-z][\w .\/-]{0,28}(\([^)]*\))?:\s+(?=\S)/, "")))
             .child(div().flex_none().text_size(11).text_color(t.dim).child(ago(x.time)));
         })
         : [div().px(15).h(24).text_size(12).text_color(t.dim).child("no commits yet")];
