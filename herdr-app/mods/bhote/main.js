@@ -4610,14 +4610,20 @@ export default class Bhote extends View {
         if (last && Date.now() / 1000 - last.time < 86400) run = dep.find((x) => x.src === "d" && pipe(x.url) === pipe(last.url) && x.state === "failed");
       }
       const merged = prs.filter((x) => x.merged).sort((a, b) => b.merged - a.merged)[0];
+      const car = this.trains.find((x) => x.project === proj.title && x.carrier);
       // a push to a branch with an open pull request is only checked by CI (its card in the PRs tab shows that): the runbook starts with the merge
       const pr = merged ?? null;
       let stages, ref, rank;
       if (run) { stages = this.runStages(run, "d"); ref = this.whatOf(run).text || run.label; rank = 0; }
+      else if (car) {   // a trip of the merge train is under way: the way of everything on board is the trip's (one run for all)
+        const cks = car.carrier.checks, bad = cks.some((c) => c.state === "failed") && !cks.some((c) => c.state === "running");
+        stages = runbookStages(proj, { hasPR: true, tests: "ok", merged: true, target: "develop", train: { state: bad ? "failed" : "running" } });
+        ref = `Train #${car.carrier.number} · ${car.riders.length} on board`; rank = 1;
+      }
       else if (pr) { stages = this.stagesOf(pr); ref = `#${pr.number} ${pr.title}`; rank = 5; }
       else { stages = runbookStages(proj, { hasPR: false, tests: "none", merged: false, target: "" }); ref = ""; rank = 9; }
       if (!stages) continue;
-      const at = run ? run.time : pr ? (pr.merged || pr.updated || 0) : 0;   // (when the change last moved: the collapsed tile shows the latest)
+      const at = run ? run.time : car ? Math.floor(Date.now() / 1000) : pr ? (pr.merged || pr.updated || 0) : 0;   // (when the change last moved: the collapsed tile shows the latest)
       // the workflows of the pipeline that is under way (CircleCI: backend, frontend, portal …) with how far each is: the rows of deploys.list that share its pipeline
       let workflows = [];
       if (run && run.url) {
