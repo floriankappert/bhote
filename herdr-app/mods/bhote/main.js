@@ -621,7 +621,7 @@ export default class Bhote extends View {
     if (props()?.menu) { this.menu = props().menu; return; }   // the Options popup: a list of items, nothing to load
     this.side = props()?.side === "left" ? "left" : "right";
     // the tab that is open (the overview of four tiles, or the tab of a tile): kept in the shared state, so a reload does not throw it away
-    const TABS = ["home", "topics", "prs", "deploys", "tests", "runbooks", "train", "servers", "env"];
+    const TABS = ["home", "topics", "prs", "deploys", "tests", "runbooks", "servers", "env"];
     try { this.tab = TABS.includes(props()?.tab) ? props().tab : TABS.includes(shared("bhote.tab")) ? shared("bhote.tab") : "home"; } catch (_e) { this.tab = "home"; }   // (props.tab: a view that opens on a tab, for a check)
     // How bhote names this machine and the others (HOST_LABEL, MACHINE_LABELS in its config): a task is started on an agent by those names.
     this.hostLabel = window()?.platform === "macos" ? "Mac" : "local";
@@ -750,6 +750,7 @@ export default class Bhote extends View {
     if (this.side === "left") { this.usage = []; this.loadUsage(cx); cx.timer.every(120000, (cx) => { if (!hidden()) this.loadUsage(cx); }); }
     if (this.side === "left") { this.loadHeads(cx); cx.timer.every(8000, (cx) => { if (!hidden()) this.loadHeads(cx); }); }
     if (this.side === "left") { this.loadListen(cx); cx.timer.every(5000, (cx) => this.loadListen(cx)); cx.timer.every(4000, (cx) => this.loadMessages(cx)); }
+    if (this.side === "left") { cx.timer.every(5000, (cx) => { if (!hidden() && (!this.trainAt || Date.now() - this.trainAt > 30000)) this.loadTrains(cx); }); }
     if (this.side === "left") { this.loadCommits(cx); cx.timer.every(1000, (cx) => { if (!hidden()) this.loadCommits(cx); }); }
     // Tasks are plain files: reload when one changes.
     cx.spawn(async (cx) => {
@@ -3596,7 +3597,6 @@ export default class Bhote extends View {
       await this.cfgPromise;
       const out = [];
       const builds = [];
-      const trains = [];
       const reviewReqs = [];   // pull requests of others that ask the user for a review
       const baseCache = new Map();
       // the runs of the base branch (GitHub Actions), once per branch: was a workflow broken there, and is it green again?
@@ -3634,18 +3634,6 @@ export default class Bhote extends View {
             const mainBr = p.deployBranches[p.deployBranches.length - 1] || "main";
             let carriers = [];
             if (trainOn) try { carriers = JSON.parse((await cachedGh(["pr", "list", "-R", slug, "--state", "open", "--base", mainBr, "--search", "head:train/", "--limit", "5", "--json", "number,url,title,statusCheckRollup"])).stdout); } catch (_e) { /* no trip known */ }
-            // the riders of the next trip: the pull requests merged into develop since the last one (the merge commits between main and develop, whoever merged them)
-            if (trainOn) {
-              let riders = [];
-              try {
-                const cs = JSON.parse((await cachedGh(["api", `repos/${slug}/compare/${mainBr}...develop`, "--jq", '[.commits[] | select(.commit.message | startswith("Merge pull request")) | {m: (.commit.message | split("\n")), a: .author.login}]'])).stdout);
-                riders = cs.map((c) => { const n = /^Merge pull request #(\d+) from [^/]+\/(?!sync\/)/.exec(c.m[0]); return n ? { number: Number(n[1]), title: (c.m.slice(1).find((x) => x.trim()) ?? "").trim(), author: c.a ?? "" } : null; }).filter(Boolean).reverse();
-              } catch (_e) { /* develop not known: no riders shown */ }
-              const car = carriers[0];
-              const cks = car ? (car.statusCheckRollup ?? []).map(checkOf).filter((c) => this.checkKept(c)) : [];
-              if (car) this.observeChecks(p.title, cks);
-              trains.push({ project: p.title, slug, riders, carrier: car ? { number: car.number, url: car.url, title: car.title, checks: cks } : null });
-            }
             const heads = new Set();
             for (const q of list) {
               const merged = q.state === "MERGED" ? Math.floor(Date.parse(q.mergedAt) / 1000) : 0;
@@ -3751,7 +3739,6 @@ export default class Bhote extends View {
           }
         }
         this.prs = out;
-        this.trains = trains;
         this.builds = builds;
         this.reviewReqs = reviewReqs;
         if (this.side === "right") this.recordDeploys();
@@ -3927,68 +3914,84 @@ export default class Bhote extends View {
       .map((p) => this.trains.find((x) => x.project === p.title) ?? { project: p.title, slug: "", riders: [], carrier: null });
   }
 
-  trainRows() {
-    const items = []; let riders = 0;
-    const list = this.trainList(), many = list.length > 1;
+  // The merge train of the projects (left panel): the trip that is under way (the open carrier pull request train/<time>-<n> into main) and the riders, the pull
+  // requests merged into develop since the last trip (the merge commits between main and develop, whoever merged them; the sync of main into develop is no rider).
+  loadTrains(cx) {
+    if (this.trainLoading) return;
+    const list = this.projects.filter((p) => postStages(p).some((l) => l.split(" (")[0] === "Train"));
+    if (!list.length) { if (this.trains.length) { this.trains = []; cx.notify(); } if (this.projects.length) this.trainAt = Date.now(); return; }
+    this.trainLoading = true;
+    cx.spawn(async (cx) => {
+      try {
+        await this.cfgPromise;
+        const out = [];
+        for (const p of list) for (const repo of p.repos) {
+          const m = /^github\.com\/([^/]+\/[^/]+)$/i.exec(repo);
+          if (!m) continue;
+          const slug = m[1], mainBr = p.deployBranches[p.deployBranches.length - 1] || "main";
+          let car = null, riders = [];
+          try { car = JSON.parse((await cachedGh(["pr", "list", "-R", slug, "--state", "open", "--base", mainBr, "--search", "head:train/", "--limit", "5", "--json", "number,url,title,statusCheckRollup"])).stdout)[0] ?? null; } catch (_e) { /* no trip known */ }
+          try {
+            const cs = JSON.parse((await cachedGh(["api", `repos/${slug}/compare/${mainBr}...develop`, "--jq", '[.commits[] | select(.commit.message | startswith("Merge pull request")) | {m: (.commit.message | split("\n")), a: .author.login}]'])).stdout);
+            riders = cs.map((c) => { const n = /^Merge pull request #(\d+) from [^/]+\/(?!sync\/)/.exec(c.m[0]); return n ? { number: Number(n[1]), title: (c.m.slice(1).find((x) => x.trim()) ?? "").trim(), author: c.a ?? "" } : null; }).filter(Boolean).reverse();
+          } catch (_e) { /* develop not known: no riders shown */ }
+          const cks = car ? (car.statusCheckRollup ?? []).map(checkOf).filter((c) => this.checkKept(c)) : [];
+          out.push({ project: p.title, slug, riders, carrier: car ? { number: car.number, url: car.url, title: car.title, checks: cks } : null });
+        }
+        this.trainAt = Date.now();
+        if (JSON.stringify(out) !== JSON.stringify(this.trains)) { this.trains = out; cx.notify(); }
+      } catch (_e) { /* the next look asks again */ }
+      this.trainLoading = false;
+    });
+  }
+
+  // The Release train section above the commit inspector: each departure is a group head (the trip under way first, then the departures still to come); the pull
+  // requests that sit on the train hang under the first head with an elbow.
+  trainBar(t) {
+    const list = this.trainList();
+    if (!list.length) return [];
+    let folded = false;
+    try { folded = shared("bhote.trainFold") === true; } catch (_e) { folded = false; }
+    const toggle = this.ibtn(t, "train-fold", folded ? "chevron-up" : "chevron-down", (cx) => { try { setShared("bhote.trainFold", !folded); } catch (_e) { /* not kept */ } cx.notify(); }, { size: 14 });
+    const on = list.reduce((a, x) => a + x.riders.length, 0);
+    const head = this.dividerCaption(t, "Release train", [...(on ? [div().flex_none().text_size(11).text_color(t.muted).child(`${on} on board`)] : []), toggle]);
+    if (folded) return [v_flex().id("release-train").flex_none().pt(4).pb(5).child(head)];
+    const many = list.length > 1, rows = [];
+    const headRow = (id, kind, text, right, url, hasKids) => h_flex().id(id).gap(9).items_center().px(15).h(26).flex_none().cursor_pointer()
+      .hover((e) => e.bg(t.hover)).on_click(this.guard(() => { if (url) this.open(url); }))
+      .child(div().relative().ml(3).w(8).h(26).flex_none()
+        .child(kind === "running" ? div().absolute().top(7).left(-1).w(10).text_size(10).text_color(t.working).frames(SPIN, 90)
+          : div().absolute().top(9).left(0).w(8).h(8).rounded(4).bg(kind === "failed" ? t.blocked : kind === "next" ? t.accent : t.dim))
+        .when(hasKids, (e) => e.child(div().absolute().left(3.25).top(17).w(1.5).h(9).bg(t.border))))
+      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(kind === "later" ? t.muted : t.foreground).child(text))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(right));
+    const kidRow = (id, r, last, url) => h_flex().id(id).gap(4).items_center().px(15).h(24).flex_none().cursor_pointer()
+      .hover((e) => e.bg(t.hover)).on_click(this.guard(() => { if (url) this.open(url); }))
+      .child(div().relative().ml(3).w(14).h(24).flex_none()
+        .child(div().absolute().left(3.25).top(0).w(1.5).h(last ? 12.75 : 24).bg(t.border))
+        .child(div().absolute().left(3.25).top(12).w(10).h(1.5).bg(t.border)))
+      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(r.text))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(r.right ?? ""));
     for (const tr of list) {
       const proj = this.projects.find((q) => q.title === tr.project), car = tr.carrier, pre = many ? `${tr.project} · ` : "";
+      const deps = trainDepartures(proj);
+      const kids = tr.riders.slice(0, 8).map((r) => ({ text: `#${r.number} ${r.title}`, right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
+      if (tr.riders.length > 8) kids.push({ text: `and ${tr.riders.length - 8} more`, right: "", url: "" });
+      const board = (k) => kids.forEach((r, i) => rows.push(kidRow(`rt-${k}-${i}`, r, i === kids.length - 1, r.url)));
+      const url = tr.slug ? `https://github.com/${tr.slug}/compare/main...develop` : "";
       if (car) {
         const bad = car.checks.some((c) => c.state === "failed") && !car.checks.some((c) => c.state === "running");
-        if (bad) items.push({ kind: "failed", text: `${pre}Trip #${car.number}`, right: "failed" });
-        else { const e = this.checkEstimate(car.checks); items.push({ kind: "running", text: `${pre}Under way · #${car.number}`, frac: e.frac, remain: e.remain }); }
+        const e = this.checkEstimate(car.checks);
+        rows.push(headRow(`rt-car-${tr.project}`, bad ? "failed" : "running", `${pre}Under way · #${car.number}`, bad ? "failed" : `${e.finished}/${e.total} checks`, car.url, kids.length > 0));
+        board(tr.project);
       }
-      // what sits on the train hangs under its head with an elbow: under the trip that is under way, else under the next departure
-      const board = (n) => tr.riders.forEach((r, i) => items.push({ kind: "waiting", elbow: i === tr.riders.length - 1 ? "last" : "mid", text: `#${r.number} ${r.title}`, right: r.author }));
-      if (car) board();
-      trainDepartures(proj).forEach((d, i) => { items.push({ kind: "waiting", text: `${pre}${d.at}`, right: i === 0 ? `next · in ${d.in}` : `in ${d.in}` }); if (i === 0 && !car) board(); });
-      riders += tr.riders.length;
+      deps.forEach((d, i) => {
+        const first = i === 0 && !car;
+        rows.push(headRow(`rt-dep-${tr.project}-${d.at}`, first ? "next" : "later", `${pre}${d.at}`, first ? `next · in ${d.in}` : `in ${d.in}`, url, first && kids.length > 0));
+        if (first) board(tr.project);
+      });
     }
-    return { items, riders };
-  }
-
-  // The Train tab: for each project the train as a card (the trip under way, the departures, what sits on it).
-  trainPage(t) {
-    if (!this.trainList().length) return [empty(t, "⇢", "No release train", "A project with a Train stage in its runbook shows its trips here")];
-    return [div().flex_none().pt(6).child(this.dividerCaption(t, "Release Train", [])), ...this.trainList().map((tr) => this.trainCard(t, tr))];
-  }
-
-  // The merge train of a project as one object: the carrier pull request that is on its way (its checks, one run for everybody) or the next departure, and the
-  // pull requests that ride along. They share one fate: one run, one bisect.
-  trainCard(t, tr) {
-    const car = tr.carrier, proj = this.projects.find((q) => q.title === tr.project);
-    const by = (st) => (car?.checks ?? []).filter((c) => c.state === st);
-    const failed = by("failed"), running = by("running"), ok = by("ok");
-    const color = !car ? t.dim : failed.length ? t.blocked : running.length ? t.working : ok.length ? t.done : t.dim;
-    const next = nextTrainInfo(proj);
-    const head = car ? `Train under way · #${car.number}` : next ? `Next train ${next.at} · in ${next.in}` : "Next train";
-    const url = car?.url ?? `https://github.com/${tr.slug}/compare/main...develop`;
-    const id = `train-${tr.project}`;
-    return h_flex().id(id).bg(t.surface).border(1).border_color(failed.length ? "#a8162e" : t.border).rounded(8).mx(8).mb(6)
-      .hover((x) => x.bg(t.raised)).on_click(this.guard(() => { if (car?.url || tr.slug) this.open(url); }))
-      .child(div().w(3).flex_none().rounded(2).my(6).ml(6).bg(color))
-      .child(v_flex().flex_1().min_w(0).gap(3).px(10).py(8)
-        .child(h_flex().gap(7).items_center()
-          .child(this.icon(t, "workflow", color === t.dim ? t.muted : color, 15))
-          .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(head))
-          .child(div().flex_none().text_size(11).text_color(t.dim).child(tr.project)))
-        .when(car && running.length > 0, (el) => {
-          const e = this.checkEstimate(car.checks);
-          return el.child(h_flex().gap(8).items_center().text_size(11).text_color(t.working)
-            .child(progress(t, e.frac ?? 0, failed.length ? t.blocked : t.working))
-            .child(div().child(`${e.finished}/${e.total} checks`))
-            .when(e.remain != null, (r) => r.child(div().text_color(t.muted).child(left(e.remain)))));
-        })
-        .when(car && !running.length && car.checks.length > 0, (el) => el.child(h_flex().gap(12).text_size(12)
-          .child(h_flex().gap(4).items_center().text_color(t.done).child(this.icon(t, "ok", t.done, 14)).child(String(ok.length)))
-          .when(failed.length > 0, (e) => e.child(h_flex().gap(4).items_center().text_color(t.blocked).child(this.icon(t, "failed", t.blocked, 14)).child(String(failed.length))))))
-        .children(failed.slice(0, 3).map((c) => h_flex().gap(6).pl(2).items_center().text_size(11).text_color(t.blocked).child(this.icon(t, "failed", t.blocked, 14)).child(div().flex_1().min_w(0).truncate().child(c.name))))
-        .when(trainDepartures(proj).length > 0, (el) => el.child(div().truncate().text_size(11).text_color(t.dim).child(`departures ${trainDepartures(proj).map((d) => d.at).join(" · ")}`)))
-        .child(div().text_size(11).text_color(t.dim).child(tr.riders.length ? `${tr.riders.length} pull request${tr.riders.length === 1 ? "" : "s"} on board` : "no pull request on board"))
-        .children(tr.riders.slice(0, 8).map((r) => h_flex().gap(6).pl(2).text_size(11).text_color(t.muted)
-          .child(div().flex_none().text_color(t.dim).child(`#${r.number}`))
-          .child(div().flex_1().min_w(0).truncate().child(r.title))
-          .child(div().flex_none().text_color(t.dim).child(r.author))))
-        .when(tr.riders.length > 8, (el) => el.child(div().pl(2).text_size(11).text_color(t.dim).child(`and ${tr.riders.length - 8} more`))));
+    return [v_flex().id("release-train").flex_none().pt(4).pb(5).child(head).children(rows)];
   }
 
   prCard(t, id, pr, o = {}) {
@@ -4101,7 +4104,6 @@ export default class Bhote extends View {
     const f = this.prFilter();
     const all = f.size ? this.prs.filter((x) => f.has(x.project)) : this.prs;
     this.enterBegin("prs", all.map((x) => `${x.project}|${x.kind}|${x.number || x.branch}`));
-    for (const tr of this.trains.filter((x) => (!f.size || f.has(x.project)) && (x.carrier || x.riders.length))) rows.push(this.trainCard(t, tr));
     const open = all.filter((x) => x.kind === "pr" && !x.merged);
     const branches = all.filter((x) => x.kind === "branch");
     const merged = all.filter((x) => x.merged).sort((a, b) => b.merged - a.merged);
@@ -4138,7 +4140,7 @@ export default class Bhote extends View {
   // The tab bar of the right panel: Tasks, Deployments, Tests; a monitor's tab shows what runs (orange) and what failed (red).
   tabBar(t, cx) {
     const prList = this.prs.filter((x) => !x.merged).map((x) => ({ state: x.checks.some((c) => c.state === "failed") ? "failed" : x.checks.some((c) => c.state === "running") ? "running" : "ok" }));
-    const tabs = [["home", "Overview", null], ["topics", "Tasks", null], ["prs", "PRs", prList], ["deploys", "Deploys", this.deploysAll()], ["tests", "Tests", this.testsShown().shown], ["runbooks", "Runbooks", null], ...(this.trainList().length ? [["train", "Train", null]] : []), ["servers", "Servers", null], ["env", "Secrets", null]];
+    const tabs = [["home", "Overview", null], ["topics", "Tasks", null], ["prs", "PRs", prList], ["deploys", "Deploys", this.deploysAll()], ["tests", "Tests", this.testsShown().shown], ["runbooks", "Runbooks", null], ["servers", "Servers", null], ["env", "Secrets", null]];
     // Index-card tabs: each has a background and a border, they sit on the divider line; the lit one is the panel's own colour and
     // has no line under it, so it is open towards the page below.
     return h_flex().flex_none().items_end().pt(8)
@@ -5059,9 +5061,6 @@ export default class Bhote extends View {
       const stages = last ? this.runStages(last, "d") : null;
       if (stages) ri.push({ kind: "done", text: proj.title, dots: runbookPhases(stages), right: this.whatOf(last).text || last.label, when: ago(last.time), key: `r|${proj.title}|${deployKey(last)}` });
     }
-    // the release train: its next departures, then what already sits on it
-    const tr = this.trainRows();
-    specs.push({ id: "train", title: "Release Train", cap: 12, items: tr.items, fig: String(tr.riders), sub: "on board" });
     specs.push({ id: "runbooks", title: "Runbooks", items: ri.filter((i) => !(i.key in gone)), fig: String(rb.length), sub: rb.length === 1 ? "project" : "projects" });
     return specs;
   }
@@ -5082,7 +5081,7 @@ export default class Bhote extends View {
     const accent = allFailed ? t.blocked : run.length ? t.working : wait.length ? t.ansi3 : failed.length ? t.blocked : mode === "active" ? t.working : mode === "waiting" ? t.ansi3 : (t.ansi2 ?? t.done);
     const red = allFailed;
     const items = [...failed, ...run, ...wait, ...done];
-    const cap = s.cap ?? 5;
+    const cap = 5;
     const ink = red ? "#ffffff" : t.foreground, faint = red ? "#fecdd3" : t.dim;
     const kindColor = (k) => (k === "failed" ? (red ? "#ffd1d6" : t.blocked) : k === "running" ? (red ? "#fecdd3" : t.working) : k === "done" ? (red ? "#fecdd3" : (t.ansi2 ?? t.done)) : t.ansi3);
     const chip = (n, label, color) => n ? div().flex_none().text_size(10.5).text_color(red ? "#ffe4e6" : color).child(`${n} ${label}`) : null;
@@ -5113,10 +5112,7 @@ export default class Bhote extends View {
       return h_flex().id(`dash-${s.id}-${i}`).w_full().flex_none().gap(8).items_start().py(2)
         .when(boxed, (e) => e.px(6).rounded(8).border(1).border_color("#e5484d").bg("#e5484d1a"))
         .when(!!it.key, (e) => e.on_hover((h, cx) => { if (h) this.dashHover = it.key; else if (this.dashHover === it.key) this.dashHover = null; cx.notify(); }))
-        .child(it.elbow ? div().relative().w(14).h(16).flex_none()   // (a row that hangs under its head: the line comes down from the head and bends into the row)
-            .child(div().absolute().left(2).top(-4).w(1.5).h(it.elbow === "last" ? 14 : 24).bg(faint))
-            .child(div().absolute().left(2).top(9).w(10).h(1.5).bg(faint))
-          : it.kind === "running" ? div().mt(3).w(9).flex_none().text_size(10).text_color(red ? "#ffffff" : WORK).frames(SPIN, 90) : div().mt(6).w(6).h(6).rounded(3).flex_none().bg(c))
+        .child(it.kind === "running" ? div().mt(3).w(9).flex_none().text_size(10).text_color(red ? "#ffffff" : WORK).frames(SPIN, 90) : div().mt(6).w(6).h(6).rounded(3).flex_none().bg(c))
         .child(v_flex().flex_1().min_w(0).gap(4)
           .child(h_flex().gap(8).items_center().h(16)
             .child(it.dots ? div().w(92).flex_none().truncate().text_size(12).text_color(ink).child(it.text) : div().flex_1().min_w(0).truncate().text_size(12).text_color(ink).child(it.text))
@@ -5602,6 +5598,7 @@ export default class Bhote extends View {
       .on_mouse_up("left", (_e, cx) => { if (this.agDrag) this.dropAgent(cx); })
       .on_size_change((size) => { this.leftH = size.height; })
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar().children(this.left()))
+      .children(this.trainBar(t))
       .children(this.commitBar(t))
       .children(this.jobLogBox(t))
       .children(this.jobsBar(t))
@@ -5610,7 +5607,6 @@ export default class Bhote extends View {
     if (this.tab === "servers") body = this.serversPage(t);
     else if (this.tab === "env") body = this.envPage(t, _cx);
     else if (this.tab === "runbooks") body = this.runbooksPage(t);
-    else if (this.tab === "train") body = this.trainPage(t);
     else if (this.tab === "prs") body = this.prsBody(t);
     else if (this.tab === "deploys") body = this.deploysAll().length ? this.monitorBody(t, this.deploysAll(), "d", "dp") : [empty(t, "⇪", "No deployments or builds seen", "Builds on open pull requests show up here. For deployments: if CircleCI rejects its token (401), set a new one:  bhote config set CIRCLECI_TOKEN <token>")];
     else if (this.tab === "tests") {
