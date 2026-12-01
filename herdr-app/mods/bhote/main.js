@@ -3630,7 +3630,7 @@ export default class Bhote extends View {
               let riders = [];
               try {
                 const cs = JSON.parse((await cachedGh(["api", `repos/${slug}/compare/${mainBr}...develop`, "--jq", '[.commits[] | select(.commit.message | startswith("Merge pull request")) | {m: (.commit.message | split("\n")), a: .author.login}]'])).stdout);
-                riders = cs.map((c) => { const n = /^Merge pull request #(\d+)/.exec(c.m[0]); return n ? { number: Number(n[1]), title: (c.m.slice(1).find((x) => x.trim()) ?? "").trim(), author: c.a ?? "" } : null; }).filter(Boolean).reverse();
+                riders = cs.map((c) => { const n = /^Merge pull request #(\d+) from [^/]+\/(?!sync\/)/.exec(c.m[0]); return n ? { number: Number(n[1]), title: (c.m.slice(1).find((x) => x.trim()) ?? "").trim(), author: c.a ?? "" } : null; }).filter(Boolean).reverse();
               } catch (_e) { /* develop not known: no riders shown */ }
               const car = carriers[0];
               const cks = car ? (car.statusCheckRollup ?? []).map(checkOf).filter((c) => this.checkKept(c)) : [];
@@ -3659,7 +3659,7 @@ export default class Bhote extends View {
               // A pull request merged into a branch that is not deployed (develop) waits for the train: failed (label train-failed), done (its merge commit is on
               // the deploy branch), under way (a carrier pull request is open) or waiting for the next departure
               let train = null;
-              if (trainOn && merged && !p.deployBranches.includes(q.baseRefName)) {
+              if (trainOn && merged && !p.deployBranches.includes(q.baseRefName) && !/^sync\//.test(q.headRefName)) {
                 const sha = q.mergeCommit?.oid ?? "";
                 let onMain = false;
                 if (sha) try { onMain = ["behind", "identical"].includes((await cachedGh(["api", `repos/${slug}/compare/${mainBr}...${sha}`, "--jq", ".status"])).stdout.trim()); } catch (_e) { /* not known: it waits */ }
@@ -3853,10 +3853,11 @@ export default class Bhote extends View {
   // Where a pull request stands, in the order the project works: tests (the checks), merge, then the environments of the project (its
   // deploy branches: Staging, Production, or just Deploy); a project that is switched off for deployments ends at the merge.
   stagesOf(pr) {
-    const proj = this.projects.find((q) => q.title === pr.project);
+    let proj = this.projects.find((q) => q.title === pr.project);
     const has = (st) => pr.checks.some((c) => c.state === st);
     const tests = has("failed") ? "failed" : has("running") ? "running" : has("ok") ? "ok" : "none";
     const builds = this.builds.filter((b) => b.title.includes(`#${pr.number}`) && b.project === pr.project);
+    if (/^sync\//.test(pr.branch ?? "") && proj) proj = { ...proj, runbook: postStages(proj).filter((l) => l.split(" (")[0] !== "Train") };   // (the sync of main into develop is no trip of the train)
     return runbookStages(proj, { hasPR: pr.kind === "pr", tests, merged: !!pr.merged, target: pr.base, off: this.deployOff.has(pr.project), builds, train: pr.train });
   }
 
