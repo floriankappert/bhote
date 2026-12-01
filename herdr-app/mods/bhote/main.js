@@ -246,6 +246,12 @@ function trainDepartures(proj) {
     at: `${String(Math.floor(x / 60)).padStart(2, "0")}:${String(x % 60).padStart(2, "0")}`,
     in: dm >= 60 ? `${Math.floor(dm / 60)} h ${dm % 60} min` : `${dm} min` }));
 }
+// A pull request title without its leading prefix: "Fix Client Server: text", "fix(client, server): text", "Feed: text" -> "text" (the prefix says where, the text says what).
+function noPrefix(title) {
+  const s = String(title ?? "");
+  const t = s.replace(/^[A-Za-z][\w .,\/&-]{0,40}?(\([^)]*\))?:\s+(?=\S)/, "");
+  return t || s;
+}
 function nextTrainInfo(proj) {
   const l = postStages(proj).find((x) => x.split(" (")[0] === "Train") ?? "";
   const times = [...l.matchAll(/(\d{1,2}):(\d{2})/g)].map((m) => Number(m[1]) * 60 + Number(m[2])).sort((a, b) => a - b);
@@ -3993,14 +3999,14 @@ export default class Bhote extends View {
       // a departure of the last ten minutes with riders on board and no carrier pull request yet: the train is leaving
       const leaving = !car && tr.riders.length > 0 ? all.filter((d) => d.since <= 10).sort((a, b) => a.since - b.since)[0] : null;
       const deps = all.filter((d) => d !== leaving).slice(0, 2);   // (the next and the one after: not all four)
-      const kids = tr.riders.slice(0, 8).map((r) => ({ text: `#${r.number} ${r.title}`, right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
+      const kids = tr.riders.slice(0, 8).map((r) => ({ text: `#${r.number} ${noPrefix(r.title)}`, right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
       if (tr.riders.length > 8) kids.push({ text: `and ${tr.riders.length - 8} more`, right: "", url: "" });
       const board = (k) => kids.forEach((r, i) => rows.push(kidRow(`rt-${k}-${i}`, r, i === kids.length - 1, r.url)));
       const url = tr.slug ? `https://github.com/${tr.slug}/compare/main...develop` : "";
       // the last trip: what was part of that release (dimmer than what is to come, with a check)
       if (tr.last) {
         const lastShut = lastIsShut;
-        const lk = tr.last.riders.slice(0, 8).map((r) => ({ text: `#${r.number} ${r.title}`, right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
+        const lk = tr.last.riders.slice(0, 8).map((r) => ({ text: `#${r.number} ${noPrefix(r.title)}`, right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
         if (tr.last.riders.length > 8) lk.push({ text: `and ${tr.last.riders.length - 8} more`, right: "", url: "" });
         const d = new Date(tr.last.at * 1000), hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
         rows.push(headRow(`rt-last-${tr.project}`, "done", `${pre}Last train · ${hm}`, `${tr.last.riders.length} PR${tr.last.riders.length === 1 ? "" : "s"} · ${ago(tr.last.at)}`, tr.last.url, lk.length > 0 && !lastShut, (cx) => { try { setShared("bhote.trainLastShut", !lastShut); } catch (_e) { /* not kept */ } cx.notify(); }, lastShut));
