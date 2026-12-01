@@ -215,7 +215,7 @@ function parseProjects(text) {
     out.push({ id: v.id, title: v.title || v.id, ci: v.ci || "", raw: { ci: v.ci ?? "", deploy_branches: v.deploy_branches ?? "", deploy_names: v.deploy_names ?? "", test_names: v.test_names ?? "", runbook: v.runbook ?? "" }, repos: (v.repos ?? "").split(",").map((x) => x.trim()).filter(Boolean),
       deployBranches: (v.deploy_branches ?? "").split(",").map((e) => e.split("=")[0].trim()).filter(Boolean),
       deployJobs: (v.deploy_names ?? "").split(",").map((e) => e.split("=")[0].trim()).filter(Boolean),
-      runbook: (v.runbook ?? "").split(",").map((e) => e.trim()).filter(Boolean),   // the stages after the merge, when the default of the project is not right
+      runbook: (v.runbook ?? "").split(/,(?![^()]*\))/).map((e) => e.trim()).filter(Boolean),   // (a comma inside brackets stays: "Train (07:00, 12:00)")   // the stages after the merge, when the default of the project is not right
       // the environments in the order of deploy_branches: develop=Staging,main=Production -> Staging, Production (a label like the branch is just "Deploy")
       stages: (v.deploy_branches ?? "").split(",").map((e) => e.trim()).filter(Boolean).map((e) => { const [b, l] = e.split("="); return !l || l.trim() === b.trim() ? "Deploy" : l.trim(); }) });
   }
@@ -3630,7 +3630,7 @@ export default class Bhote extends View {
               for (const q of JSON.parse(rr.stdout)) if (!q.isDraft) reviewReqs.push({ project: p.title, slug, number: q.number, title: q.title, url: q.url, author: q.author?.login ?? "" });
             } catch (_e) { /* no review requests known */ }
             // The merge train (a project with a Train stage): the open carrier pull requests (train/<time>-<n> into main) mean a trip is under way
-            const trainOn = postStages(p).some((l) => l.split(" (")[0] === "Train";
+            const trainOn = postStages(p).some((l) => l.split(" (")[0] === "Train");
             const mainBr = p.deployBranches[p.deployBranches.length - 1] || "main";
             let carriers = [];
             if (trainOn) try { carriers = JSON.parse((await cachedGh(["pr", "list", "-R", slug, "--state", "open", "--base", mainBr, "--search", "head:train/", "--limit", "5", "--json", "number,url,title,statusCheckRollup"])).stdout); } catch (_e) { /* no trip known */ }
@@ -3937,8 +3937,10 @@ export default class Bhote extends View {
         if (bad) items.push({ kind: "failed", text: `${pre}Trip #${car.number}`, right: "failed" });
         else { const e = this.checkEstimate(car.checks); items.push({ kind: "running", text: `${pre}Under way · #${car.number}`, frac: e.frac, remain: e.remain }); }
       }
-      trainDepartures(proj).forEach((d, i) => items.push({ kind: "waiting", text: `${pre}${d.at}`, right: i === 0 ? `next · in ${d.in}` : `in ${d.in}` }));
-      for (const r of tr.riders) items.push({ kind: "waiting", text: `#${r.number} ${r.title}`, right: r.author });
+      // what sits on the train hangs under its head with an elbow: under the trip that is under way, else under the next departure
+      const board = (n) => tr.riders.forEach((r, i) => items.push({ kind: "waiting", elbow: i === tr.riders.length - 1 ? "last" : "mid", text: `#${r.number} ${r.title}`, right: r.author }));
+      if (car) board();
+      trainDepartures(proj).forEach((d, i) => { items.push({ kind: "waiting", text: `${pre}${d.at}`, right: i === 0 ? `next · in ${d.in}` : `in ${d.in}` }); if (i === 0 && !car) board(); });
       riders += tr.riders.length;
     }
     return { items, riders };
@@ -5111,7 +5113,10 @@ export default class Bhote extends View {
       return h_flex().id(`dash-${s.id}-${i}`).w_full().flex_none().gap(8).items_start().py(2)
         .when(boxed, (e) => e.px(6).rounded(8).border(1).border_color("#e5484d").bg("#e5484d1a"))
         .when(!!it.key, (e) => e.on_hover((h, cx) => { if (h) this.dashHover = it.key; else if (this.dashHover === it.key) this.dashHover = null; cx.notify(); }))
-        .child(it.kind === "running" ? div().mt(3).w(9).flex_none().text_size(10).text_color(red ? "#ffffff" : WORK).frames(SPIN, 90) : div().mt(6).w(6).h(6).rounded(3).flex_none().bg(c))
+        .child(it.elbow ? div().relative().w(14).h(16).flex_none()   // (a row that hangs under its head: the line comes down from the head and bends into the row)
+            .child(div().absolute().left(2).top(-4).w(1.5).h(it.elbow === "last" ? 14 : 24).bg(faint))
+            .child(div().absolute().left(2).top(9).w(10).h(1.5).bg(faint))
+          : it.kind === "running" ? div().mt(3).w(9).flex_none().text_size(10).text_color(red ? "#ffffff" : WORK).frames(SPIN, 90) : div().mt(6).w(6).h(6).rounded(3).flex_none().bg(c))
         .child(v_flex().flex_1().min_w(0).gap(4)
           .child(h_flex().gap(8).items_center().h(16)
             .child(it.dots ? div().w(92).flex_none().truncate().text_size(12).text_color(ink).child(it.text) : div().flex_1().min_w(0).truncate().text_size(12).text_color(ink).child(it.text))
