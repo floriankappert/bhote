@@ -3921,10 +3921,16 @@ export default class Bhote extends View {
 
   // The rows of the Release Train tile: a trip that is under way (its carrier pull request, with its progress), the departures still to come, and the pull
   // requests that sit on the train (merged into develop since the last trip; they share one fate).
+  // The projects that run a merge train (a Train stage in the runbook), each with what GitHub told about it (the riders, the carrier), nothing yet when it has not answered.
+  trainList() {
+    return this.projects.filter((p) => postStages(p).some((l) => l.split(" (")[0] === "Train"))
+      .map((p) => this.trains.find((x) => x.project === p.title) ?? { project: p.title, slug: "", riders: [], carrier: null });
+  }
+
   trainRows() {
     const items = []; let riders = 0;
-    const many = this.trains.length > 1;
-    for (const tr of this.trains) {
+    const list = this.trainList(), many = list.length > 1;
+    for (const tr of list) {
       const proj = this.projects.find((q) => q.title === tr.project), car = tr.carrier, pre = many ? `${tr.project} · ` : "";
       if (car) {
         const bad = car.checks.some((c) => c.state === "failed") && !car.checks.some((c) => c.state === "running");
@@ -3940,8 +3946,8 @@ export default class Bhote extends View {
 
   // The Train tab: for each project the train as a card (the trip under way, the departures, what sits on it).
   trainPage(t) {
-    if (!this.trains.length) return [empty(t, "⇢", "No release train", "A project with a Train stage in its runbook shows its trips here")];
-    return [div().flex_none().pt(6).child(this.dividerCaption(t, "Release Train", [])), ...this.trains.map((tr) => this.trainCard(t, tr))];
+    if (!this.trainList().length) return [empty(t, "⇢", "No release train", "A project with a Train stage in its runbook shows its trips here")];
+    return [div().flex_none().pt(6).child(this.dividerCaption(t, "Release Train", [])), ...this.trainList().map((tr) => this.trainCard(t, tr))];
   }
 
   // The merge train of a project as one object: the carrier pull request that is on its way (its checks, one run for everybody) or the next departure, and the
@@ -3956,7 +3962,7 @@ export default class Bhote extends View {
     const url = car?.url ?? `https://github.com/${tr.slug}/compare/main...develop`;
     const id = `train-${tr.project}`;
     return h_flex().id(id).bg(t.surface).border(1).border_color(failed.length ? "#a8162e" : t.border).rounded(8).mx(8).mb(6)
-      .hover((x) => x.bg(t.raised)).on_click(this.guard(() => this.open(url)))
+      .hover((x) => x.bg(t.raised)).on_click(this.guard(() => { if (car?.url || tr.slug) this.open(url); }))
       .child(div().w(3).flex_none().rounded(2).my(6).ml(6).bg(color))
       .child(v_flex().flex_1().min_w(0).gap(3).px(10).py(8)
         .child(h_flex().gap(7).items_center()
@@ -4130,7 +4136,7 @@ export default class Bhote extends View {
   // The tab bar of the right panel: Tasks, Deployments, Tests; a monitor's tab shows what runs (orange) and what failed (red).
   tabBar(t, cx) {
     const prList = this.prs.filter((x) => !x.merged).map((x) => ({ state: x.checks.some((c) => c.state === "failed") ? "failed" : x.checks.some((c) => c.state === "running") ? "running" : "ok" }));
-    const tabs = [["home", "Overview", null], ["topics", "Tasks", null], ["prs", "PRs", prList], ["deploys", "Deploys", this.deploysAll()], ["tests", "Tests", this.testsShown().shown], ["runbooks", "Runbooks", null], ...(this.trains.length ? [["train", "Train", null]] : []), ["servers", "Servers", null], ["env", "Secrets", null]];
+    const tabs = [["home", "Overview", null], ["topics", "Tasks", null], ["prs", "PRs", prList], ["deploys", "Deploys", this.deploysAll()], ["tests", "Tests", this.testsShown().shown], ["runbooks", "Runbooks", null], ...(this.trainList().length ? [["train", "Train", null]] : []), ["servers", "Servers", null], ["env", "Secrets", null]];
     // Index-card tabs: each has a background and a border, they sit on the divider line; the lit one is the panel's own colour and
     // has no line under it, so it is open towards the page below.
     return h_flex().flex_none().items_end().pt(8)
