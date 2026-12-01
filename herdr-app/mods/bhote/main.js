@@ -236,6 +236,15 @@ function postStages(proj) {
 }
 
 // The next departure of the merge train: the times of its Train stage ("Train (07:00, 12:00, 16:00, 22:00)"), in the time of this machine.
+// The departures of the merge train that are still to come, the next first: [{ at: "12:00", in: "1 h 20 min" }] (the times of its Train stage, the time of this machine).
+function trainDepartures(proj) {
+  const l = postStages(proj).find((x) => x.split(" (")[0] === "Train") ?? "";
+  const times = [...new Set([...l.matchAll(/(\d{1,2}):(\d{2})/g)].map((m) => Number(m[1]) * 60 + Number(m[2])))];
+  const d = new Date(), now = d.getHours() * 60 + d.getMinutes();
+  return times.map((x) => ({ x, dm: x > now ? x - now : x - now + 1440 })).sort((a, b) => a.dm - b.dm).map(({ x, dm }) => ({
+    at: `${String(Math.floor(x / 60)).padStart(2, "0")}:${String(x % 60).padStart(2, "0")}`,
+    in: dm >= 60 ? `${Math.floor(dm / 60)} h ${dm % 60} min` : `${dm} min` }));
+}
 function nextTrainInfo(proj) {
   const l = postStages(proj).find((x) => x.split(" (")[0] === "Train") ?? "";
   const times = [...l.matchAll(/(\d{1,2}):(\d{2})/g)].map((m) => Number(m[1]) * 60 + Number(m[2])).sort((a, b) => a - b);
@@ -612,7 +621,7 @@ export default class Bhote extends View {
     if (props()?.menu) { this.menu = props().menu; return; }   // the Options popup: a list of items, nothing to load
     this.side = props()?.side === "left" ? "left" : "right";
     // the tab that is open (the overview of four tiles, or the tab of a tile): kept in the shared state, so a reload does not throw it away
-    const TABS = ["home", "topics", "prs", "deploys", "tests", "runbooks", "servers", "env"];
+    const TABS = ["home", "topics", "prs", "deploys", "tests", "runbooks", "train", "servers", "env"];
     try { this.tab = TABS.includes(props()?.tab) ? props().tab : TABS.includes(shared("bhote.tab")) ? shared("bhote.tab") : "home"; } catch (_e) { this.tab = "home"; }   // (props.tab: a view that opens on a tab, for a check)
     // How bhote names this machine and the others (HOST_LABEL, MACHINE_LABELS in its config): a task is started on an agent by those names.
     this.hostLabel = window()?.platform === "macos" ? "Mac" : "local";
@@ -3910,6 +3919,31 @@ export default class Bhote extends View {
     return runbookStages(proj, { hasPR: true, tests: now, merged: false, target: proj.deployBranches[0] ?? "" });
   }
 
+  // The rows of the Release Train tile: a trip that is under way (its carrier pull request, with its progress), the departures still to come, and the pull
+  // requests that sit on the train (merged into develop since the last trip; they share one fate).
+  trainRows() {
+    const items = []; let riders = 0;
+    const many = this.trains.length > 1;
+    for (const tr of this.trains) {
+      const proj = this.projects.find((q) => q.title === tr.project), car = tr.carrier, pre = many ? `${tr.project} · ` : "";
+      if (car) {
+        const bad = car.checks.some((c) => c.state === "failed") && !car.checks.some((c) => c.state === "running");
+        if (bad) items.push({ kind: "failed", text: `${pre}Trip #${car.number}`, right: "failed" });
+        else { const e = this.checkEstimate(car.checks); items.push({ kind: "running", text: `${pre}Under way · #${car.number}`, frac: e.frac, remain: e.remain }); }
+      }
+      trainDepartures(proj).forEach((d, i) => items.push({ kind: "waiting", text: `${pre}${d.at}`, right: i === 0 ? `next · in ${d.in}` : `in ${d.in}` }));
+      for (const r of tr.riders) items.push({ kind: "waiting", text: `#${r.number} ${r.title}`, right: r.author });
+      riders += tr.riders.length;
+    }
+    return { items, riders };
+  }
+
+  // The Train tab: for each project the train as a card (the trip under way, the departures, what sits on it).
+  trainPage(t) {
+    if (!this.trains.length) return [empty(t, "⇢", "No release train", "A project with a Train stage in its runbook shows its trips here")];
+    return [div().flex_none().pt(6).child(this.dividerCaption(t, "Release Train", [])), ...this.trains.map((tr) => this.trainCard(t, tr))];
+  }
+
   // The merge train of a project as one object: the carrier pull request that is on its way (its checks, one run for everybody) or the next departure, and the
   // pull requests that ride along. They share one fate: one run, one bisect.
   trainCard(t, tr) {
@@ -3940,6 +3974,7 @@ export default class Bhote extends View {
           .child(h_flex().gap(4).items_center().text_color(t.done).child(this.icon(t, "ok", t.done, 14)).child(String(ok.length)))
           .when(failed.length > 0, (e) => e.child(h_flex().gap(4).items_center().text_color(t.blocked).child(this.icon(t, "failed", t.blocked, 14)).child(String(failed.length))))))
         .children(failed.slice(0, 3).map((c) => h_flex().gap(6).pl(2).items_center().text_size(11).text_color(t.blocked).child(this.icon(t, "failed", t.blocked, 14)).child(div().flex_1().min_w(0).truncate().child(c.name))))
+        .when(trainDepartures(proj).length > 0, (el) => el.child(div().truncate().text_size(11).text_color(t.dim).child(`departures ${trainDepartures(proj).map((d) => d.at).join(" · ")}`)))
         .child(div().text_size(11).text_color(t.dim).child(tr.riders.length ? `${tr.riders.length} pull request${tr.riders.length === 1 ? "" : "s"} on board` : "no pull request on board"))
         .children(tr.riders.slice(0, 8).map((r) => h_flex().gap(6).pl(2).text_size(11).text_color(t.muted)
           .child(div().flex_none().text_color(t.dim).child(`#${r.number}`))
@@ -4095,7 +4130,7 @@ export default class Bhote extends View {
   // The tab bar of the right panel: Tasks, Deployments, Tests; a monitor's tab shows what runs (orange) and what failed (red).
   tabBar(t, cx) {
     const prList = this.prs.filter((x) => !x.merged).map((x) => ({ state: x.checks.some((c) => c.state === "failed") ? "failed" : x.checks.some((c) => c.state === "running") ? "running" : "ok" }));
-    const tabs = [["home", "Overview", null], ["topics", "Tasks", null], ["prs", "PRs", prList], ["deploys", "Deploys", this.deploysAll()], ["tests", "Tests", this.testsShown().shown], ["runbooks", "Runbooks", null], ["servers", "Servers", null], ["env", "Secrets", null]];
+    const tabs = [["home", "Overview", null], ["topics", "Tasks", null], ["prs", "PRs", prList], ["deploys", "Deploys", this.deploysAll()], ["tests", "Tests", this.testsShown().shown], ["runbooks", "Runbooks", null], ...(this.trains.length ? [["train", "Train", null]] : []), ["servers", "Servers", null], ["env", "Secrets", null]];
     // Index-card tabs: each has a background and a border, they sit on the divider line; the lit one is the panel's own colour and
     // has no line under it, so it is open towards the page below.
     return h_flex().flex_none().items_end().pt(8)
@@ -5016,6 +5051,9 @@ export default class Bhote extends View {
       const stages = last ? this.runStages(last, "d") : null;
       if (stages) ri.push({ kind: "done", text: proj.title, dots: runbookPhases(stages), right: this.whatOf(last).text || last.label, when: ago(last.time), key: `r|${proj.title}|${deployKey(last)}` });
     }
+    // the release train: its next departures, then what already sits on it
+    const tr = this.trainRows();
+    specs.push({ id: "train", title: "Release Train", cap: 12, items: tr.items, fig: String(tr.riders), sub: "on board" });
     specs.push({ id: "runbooks", title: "Runbooks", items: ri.filter((i) => !(i.key in gone)), fig: String(rb.length), sub: rb.length === 1 ? "project" : "projects" });
     return specs;
   }
@@ -5036,7 +5074,7 @@ export default class Bhote extends View {
     const accent = allFailed ? t.blocked : run.length ? t.working : wait.length ? t.ansi3 : failed.length ? t.blocked : mode === "active" ? t.working : mode === "waiting" ? t.ansi3 : (t.ansi2 ?? t.done);
     const red = allFailed;
     const items = [...failed, ...run, ...wait, ...done];
-    const cap = 5;
+    const cap = s.cap ?? 5;
     const ink = red ? "#ffffff" : t.foreground, faint = red ? "#fecdd3" : t.dim;
     const kindColor = (k) => (k === "failed" ? (red ? "#ffd1d6" : t.blocked) : k === "running" ? (red ? "#fecdd3" : t.working) : k === "done" ? (red ? "#fecdd3" : (t.ansi2 ?? t.done)) : t.ansi3);
     const chip = (n, label, color) => n ? div().flex_none().text_size(10.5).text_color(red ? "#ffe4e6" : color).child(`${n} ${label}`) : null;
@@ -5561,6 +5599,7 @@ export default class Bhote extends View {
     if (this.tab === "servers") body = this.serversPage(t);
     else if (this.tab === "env") body = this.envPage(t, _cx);
     else if (this.tab === "runbooks") body = this.runbooksPage(t);
+    else if (this.tab === "train") body = this.trainPage(t);
     else if (this.tab === "prs") body = this.prsBody(t);
     else if (this.tab === "deploys") body = this.deploysAll().length ? this.monitorBody(t, this.deploysAll(), "d", "dp") : [empty(t, "⇪", "No deployments or builds seen", "Builds on open pull requests show up here. For deployments: if CircleCI rejects its token (401), set a new one:  bhote config set CIRCLECI_TOKEN <token>")];
     else if (this.tab === "tests") {
