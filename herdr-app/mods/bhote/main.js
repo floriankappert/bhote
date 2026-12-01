@@ -3969,11 +3969,14 @@ export default class Bhote extends View {
     const head = this.dividerCaption(t, "Release train", [...(on ? [div().flex_none().text_size(11).text_color(t.muted).child(`${on} on board`)] : []), toggle]);
     if (folded) return [v_flex().id("release-train").flex_none().pt(4).pb(5).child(head)];
     const many = list.length > 1, rows = [];
-    const headRow = (id, kind, text, right, url, hasKids) => h_flex().id(id).gap(9).items_center().px(15).h(26).flex_none().cursor_pointer()
+    let lastIsShut = false;
+    try { lastIsShut = shared("bhote.trainLastShut") === true; } catch (_e) { lastIsShut = false; }   // (the last train folded: a click on its dot, kept across reloads)
+    const headRow = (id, kind, text, right, url, hasKids, onDot, ring) => h_flex().id(id).gap(9).items_center().px(15).h(26).flex_none().cursor_pointer()
       .hover((e) => e.bg(t.hover)).on_click(this.guard(() => { if (url) this.open(url); }))
       .child(div().relative().ml(3).w(8).h(26).flex_none()
+        .when(!!onDot, (e) => e.id(`${id}-dot`).cursor_pointer().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => { cx.stop_propagation(); onDot(cx); }))
         .child(kind === "running" ? div().absolute().top(7).left(-1).w(10).text_size(10).text_color(t.working).frames(SPIN, 90)
-          : div().absolute().top(9).left(0).w(8).h(8).rounded(4).bg(kind === "failed" ? t.blocked : kind === "next" ? t.accent : kind === "done" ? (t.ansi2 ?? t.done) : t.dim))
+          : div().absolute().top(9).left(0).w(8).h(8).rounded(4).bg(kind === "failed" ? t.blocked : kind === "next" ? t.accent : kind === "done" ? (t.ansi2 ?? t.done) : t.dim).when(!!ring, (e) => e.bg(t.chrome).border(1).border_color(t.ansi2 ?? t.done)))
         .when(hasKids, (e) => e.child(div().absolute().left(3.25).top(17).w(1.5).h(9).bg(t.border))))
       .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(kind === "later" || kind === "done" ? t.muted : t.foreground).child(text))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(right));
@@ -3994,6 +3997,15 @@ export default class Bhote extends View {
       if (tr.riders.length > 8) kids.push({ text: `and ${tr.riders.length - 8} more`, right: "", url: "" });
       const board = (k) => kids.forEach((r, i) => rows.push(kidRow(`rt-${k}-${i}`, r, i === kids.length - 1, r.url)));
       const url = tr.slug ? `https://github.com/${tr.slug}/compare/main...develop` : "";
+      // the last trip: what was part of that release (dimmer than what is to come, with a check)
+      if (tr.last) {
+        const lastShut = lastIsShut;
+        const lk = tr.last.riders.slice(0, 8).map((r) => ({ text: `#${r.number} ${r.title}`, right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
+        if (tr.last.riders.length > 8) lk.push({ text: `and ${tr.last.riders.length - 8} more`, right: "", url: "" });
+        const d = new Date(tr.last.at * 1000), hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+        rows.push(headRow(`rt-last-${tr.project}`, "done", `${pre}Last train · ${hm}`, `${tr.last.riders.length} PR${tr.last.riders.length === 1 ? "" : "s"} · ${ago(tr.last.at)}`, tr.last.url, lk.length > 0 && !lastShut, (cx) => { try { setShared("bhote.trainLastShut", !lastShut); } catch (_e) { /* not kept */ } cx.notify(); }, lastShut));
+        if (!lastShut) lk.forEach((r, i) => rows.push(kidRow(`rt-lk-${tr.project}-${i}`, r, i === lk.length - 1, r.url, true)));
+      }
       if (leaving) { rows.push(headRow(`rt-leave-${tr.project}`, "running", `${pre}Departing · ${leaving.at}`, `${leaving.since} min ago`, url, kids.length > 0)); board(tr.project + "-l"); }
       if (car) {
         const bad = car.checks.some((c) => c.state === "failed") && !car.checks.some((c) => c.state === "running");
@@ -4006,14 +4018,6 @@ export default class Bhote extends View {
         rows.push(headRow(`rt-dep-${tr.project}-${d.at}`, first ? "next" : "later", `${pre}${d.at}`, first ? `next · in ${d.in}` : `in ${d.in}`, url, first && kids.length > 0));
         if (first) board(tr.project);
       });
-      // the last trip: what was part of that release (dimmer than what is to come, with a check)
-      if (tr.last) {
-        const lk = tr.last.riders.slice(0, 8).map((r) => ({ text: `#${r.number} ${r.title}`, right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
-        if (tr.last.riders.length > 8) lk.push({ text: `and ${tr.last.riders.length - 8} more`, right: "", url: "" });
-        const d = new Date(tr.last.at * 1000), hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-        rows.push(headRow(`rt-last-${tr.project}`, "done", `${pre}Last train · ${hm}`, `${tr.last.riders.length} PR${tr.last.riders.length === 1 ? "" : "s"} · ${ago(tr.last.at)}`, tr.last.url, lk.length > 0));
-        lk.forEach((r, i) => rows.push(kidRow(`rt-lk-${tr.project}-${i}`, r, i === lk.length - 1, r.url, true)));
-      }
     }
     return [v_flex().id("release-train").flex_none().pt(4).pb(5).child(head).children(rows)];
   }
