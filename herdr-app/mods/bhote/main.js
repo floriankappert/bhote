@@ -242,6 +242,7 @@ function trainDepartures(proj) {
   const times = [...new Set([...l.matchAll(/(\d{1,2}):(\d{2})/g)].map((m) => Number(m[1]) * 60 + Number(m[2])))];
   const d = new Date(), now = d.getHours() * 60 + d.getMinutes();
   return times.map((x) => ({ x, dm: x > now ? x - now : x - now + 1440 })).sort((a, b) => a.dm - b.dm).map(({ x, dm }) => ({
+    since: (now - x + 1440) % 1440,   // (minutes since it last left)
     at: `${String(Math.floor(x / 60)).padStart(2, "0")}:${String(x % 60).padStart(2, "0")}`,
     in: dm >= 60 ? `${Math.floor(dm / 60)} h ${dm % 60} min` : `${dm} min` }));
 }
@@ -3929,14 +3930,25 @@ export default class Bhote extends View {
           const m = /^github\.com\/([^/]+\/[^/]+)$/i.exec(repo);
           if (!m) continue;
           const slug = m[1], mainBr = p.deployBranches[p.deployBranches.length - 1] || "main";
-          let car = null, riders = [];
+          let car = null, riders = [], last = null;
+          const ridersOf = async (base, head) => JSON.parse((await cachedGh(["api", `repos/${slug}/compare/${base}...${head}`, "--jq", '[.commits[] | select(.commit.message | startswith("Merge pull request")) | {m: (.commit.message | split("\n")), a: .author.login}]'])).stdout)
+            .map((c) => { const n = /^Merge pull request #(\d+) from [^/]+\/(?!sync\/)/.exec(c.m[0]); return n ? { number: Number(n[1]), title: (c.m.slice(1).find((x) => x.trim()) ?? "").trim(), author: c.a ?? "" } : null; }).filter(Boolean).reverse();
           try { car = JSON.parse((await cachedGh(["pr", "list", "-R", slug, "--state", "open", "--base", mainBr, "--search", "head:train/", "--limit", "5", "--json", "number,url,title,statusCheckRollup"])).stdout)[0] ?? null; } catch (_e) { /* no trip known */ }
+          try { riders = await ridersOf(mainBr, "develop"); } catch (_e) { /* develop not known: no riders shown */ }
+          // the last trip that went: the newest merged carrier pull request; what rode on it = the pull requests between the two parents of its merge commit (kept: it does not change)
           try {
-            const cs = JSON.parse((await cachedGh(["api", `repos/${slug}/compare/${mainBr}...develop`, "--jq", '[.commits[] | select(.commit.message | startswith("Merge pull request")) | {m: (.commit.message | split("\n")), a: .author.login}]'])).stdout);
-            riders = cs.map((c) => { const n = /^Merge pull request #(\d+) from [^/]+\/(?!sync\/)/.exec(c.m[0]); return n ? { number: Number(n[1]), title: (c.m.slice(1).find((x) => x.trim()) ?? "").trim(), author: c.a ?? "" } : null; }).filter(Boolean).reverse();
-          } catch (_e) { /* develop not known: no riders shown */ }
+            const mp = JSON.parse((await cachedGh(["pr", "list", "-R", slug, "--state", "merged", "--base", mainBr, "--search", "head:train/", "--limit", "1", "--json", "number,url,mergedAt,mergeCommit"])).stdout)[0];
+            if (mp) {
+              const keep = (this.trainLastKept ??= {});
+              if (!keep[mp.number] && mp.mergeCommit?.oid) {
+                const par = JSON.parse((await cachedGh(["api", `repos/${slug}/commits/${mp.mergeCommit.oid}`, "--jq", "[.parents[].sha]"])).stdout);
+                if (par.length >= 2) keep[mp.number] = await ridersOf(par[0], par[1]);
+              }
+              last = { number: mp.number, url: mp.url, at: secOf(mp.mergedAt), riders: keep[mp.number] ?? [] };
+            }
+          } catch (_e) { /* the last trip is not known */ }
           const cks = car ? (car.statusCheckRollup ?? []).map(checkOf).filter((c) => this.checkKept(c)) : [];
-          out.push({ project: p.title, slug, riders, carrier: car ? { number: car.number, url: car.url, title: car.title, checks: cks } : null });
+          out.push({ project: p.title, slug, riders, last, carrier: car ? { number: car.number, url: car.url, title: car.title, checks: cks } : null });
         }
         this.trainAt = Date.now();
         if (JSON.stringify(out) !== JSON.stringify(this.trains)) { this.trains = out; cx.notify(); }
@@ -3961,24 +3973,28 @@ export default class Bhote extends View {
       .hover((e) => e.bg(t.hover)).on_click(this.guard(() => { if (url) this.open(url); }))
       .child(div().relative().ml(3).w(8).h(26).flex_none()
         .child(kind === "running" ? div().absolute().top(7).left(-1).w(10).text_size(10).text_color(t.working).frames(SPIN, 90)
-          : div().absolute().top(9).left(0).w(8).h(8).rounded(4).bg(kind === "failed" ? t.blocked : kind === "next" ? t.accent : t.dim))
+          : div().absolute().top(9).left(0).w(8).h(8).rounded(4).bg(kind === "failed" ? t.blocked : kind === "next" ? t.accent : kind === "done" ? (t.ansi2 ?? t.done) : t.dim))
         .when(hasKids, (e) => e.child(div().absolute().left(3.25).top(17).w(1.5).h(9).bg(t.border))))
-      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(kind === "later" ? t.muted : t.foreground).child(text))
+      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(kind === "later" || kind === "done" ? t.muted : t.foreground).child(text))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(right));
-    const kidRow = (id, r, last, url) => h_flex().id(id).gap(4).items_center().px(15).h(24).flex_none().cursor_pointer()
+    const kidRow = (id, r, last, url, dim) => h_flex().id(id).gap(4).items_center().px(15).h(24).flex_none().cursor_pointer()
       .hover((e) => e.bg(t.hover)).on_click(this.guard(() => { if (url) this.open(url); }))
       .child(div().relative().ml(3).w(14).h(24).flex_none()
         .child(div().absolute().left(3.25).top(0).w(1.5).h(last ? 12.75 : 24).bg(t.border))
         .child(div().absolute().left(3.25).top(12).w(10).h(1.5).bg(t.border)))
-      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(r.text))
+      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(dim ? t.dim : t.muted).child(r.text))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(r.right ?? ""));
     for (const tr of list) {
       const proj = this.projects.find((q) => q.title === tr.project), car = tr.carrier, pre = many ? `${tr.project} · ` : "";
-      const deps = trainDepartures(proj);
+      const all = trainDepartures(proj);
+      // a departure of the last ten minutes with riders on board and no carrier pull request yet: the train is leaving
+      const leaving = !car && tr.riders.length > 0 ? all.filter((d) => d.since <= 10).sort((a, b) => a.since - b.since)[0] : null;
+      const deps = all.filter((d) => d !== leaving).slice(0, 2);   // (the next and the one after: not all four)
       const kids = tr.riders.slice(0, 8).map((r) => ({ text: `#${r.number} ${r.title}`, right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
       if (tr.riders.length > 8) kids.push({ text: `and ${tr.riders.length - 8} more`, right: "", url: "" });
       const board = (k) => kids.forEach((r, i) => rows.push(kidRow(`rt-${k}-${i}`, r, i === kids.length - 1, r.url)));
       const url = tr.slug ? `https://github.com/${tr.slug}/compare/main...develop` : "";
+      if (leaving) { rows.push(headRow(`rt-leave-${tr.project}`, "running", `${pre}Departing · ${leaving.at}`, `${leaving.since} min ago`, url, kids.length > 0)); board(tr.project + "-l"); }
       if (car) {
         const bad = car.checks.some((c) => c.state === "failed") && !car.checks.some((c) => c.state === "running");
         const e = this.checkEstimate(car.checks);
@@ -3986,10 +4002,18 @@ export default class Bhote extends View {
         board(tr.project);
       }
       deps.forEach((d, i) => {
-        const first = i === 0 && !car;
+        const first = i === 0 && !car && !leaving;
         rows.push(headRow(`rt-dep-${tr.project}-${d.at}`, first ? "next" : "later", `${pre}${d.at}`, first ? `next · in ${d.in}` : `in ${d.in}`, url, first && kids.length > 0));
         if (first) board(tr.project);
       });
+      // the last trip: what was part of that release (dimmer than what is to come, with a check)
+      if (tr.last) {
+        const lk = tr.last.riders.slice(0, 8).map((r) => ({ text: `#${r.number} ${r.title}`, right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
+        if (tr.last.riders.length > 8) lk.push({ text: `and ${tr.last.riders.length - 8} more`, right: "", url: "" });
+        const d = new Date(tr.last.at * 1000), hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+        rows.push(headRow(`rt-last-${tr.project}`, "done", `${pre}Last train · ${hm}`, `${tr.last.riders.length} PR${tr.last.riders.length === 1 ? "" : "s"} · ${ago(tr.last.at)}`, tr.last.url, lk.length > 0));
+        lk.forEach((r, i) => rows.push(kidRow(`rt-lk-${tr.project}-${i}`, r, i === lk.length - 1, r.url, true)));
+      }
     }
     return [v_flex().id("release-train").flex_none().pt(4).pb(5).child(head).children(rows)];
   }
