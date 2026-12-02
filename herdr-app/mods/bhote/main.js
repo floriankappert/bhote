@@ -264,7 +264,9 @@ function trainPhase(tr, all) {
   let kind = "next";
   if (car) {
     const bad = car.checks.some((c) => c.state === "failed") && !car.checks.some((c) => c.state === "running");
-    kind = car.draft ? "draft" : car.checks.length ? (bad ? "failed" : "under") : "ready";
+    const live = car.checks.some((c) => c.state === "running");
+    // not a draft any more: CI runs (under), is red (failed) or is through and green (green: only the merge is missing); no check yet = ready
+    kind = car.draft ? "draft" : !car.checks.length ? "ready" : bad ? "failed" : live ? "under" : "green";
   } else if (leaving) kind = "leaving";
   else if (nx && nx.dm <= 180) kind = "cut";
   return { car, leaving, nx, kind };
@@ -4008,8 +4010,8 @@ export default class Bhote extends View {
       const { car, leaving, nx, kind } = trainPhase(tr, trainDepartures(this.projects.find((q) => q.title === tr.project)));
       const e = car ? this.checkEstimate(car.checks) : null;
       const text = car ? `#${car.number}${kind === "under" ? ` ${e.finished}/${e.total}` : ""}` : (leaving ?? nx)?.at ?? "–";
-      const color = kind === "failed" ? t.blocked : kind === "under" || kind === "leaving" ? t.working : kind === "draft" || kind === "cut" ? t.ansi3 : kind === "ready" ? (t.ansi2 ?? t.done) : nx ? t.accent : t.dim;
-      const icon = kind === "draft" ? "st-draft" : kind === "ready" ? "st-ok" : null;
+      const color = kind === "failed" ? t.blocked : kind === "under" || kind === "leaving" ? t.working : kind === "draft" || kind === "cut" ? t.ansi3 : kind === "ready" || kind === "green" ? (t.ansi2 ?? t.done) : nx ? t.accent : t.dim;
+      const icon = kind === "draft" ? "st-draft" : kind === "ready" || kind === "green" ? "st-ok" : null;
       return h_flex().flex_none().gap(4).items_center()
         .when(list.length > 1, (x) => x.child(div().text_size(11).text_color(t.dim).child(tr.project.slice(0, 3))))
         .child(kind === "under" || kind === "leaving" ? div().w(9).flex_none().text_color(color).text_size(10).frames(SPIN, 90)
@@ -4062,9 +4064,9 @@ export default class Bhote extends View {
       if (leaving) { rows.push(headRow(`rt-leave-${tr.project}`, "running", `${pre}Departing · ${leaving.at}`, `${leaving.since} min ago`, url, kids.length > 0)); board(tr.project + "-l"); }
       if (car) {
         const e = this.checkEstimate(car.checks);
-        const word = kind === "draft" ? "Cut" : kind === "ready" ? "Ready" : "Under way";
-        const right = kind === "draft" ? `draft · ready by ${upcoming?.readyBy ?? ""}` : kind === "ready" ? `leaves ${upcoming?.at ?? ""}` : kind === "failed" ? "failed" : `${e.finished}/${e.total} checks`;
-        rows.push(headRow(`rt-car-${tr.project}`, kind === "failed" ? "failed" : kind === "under" ? "running" : "next", `${pre}${word} · #${car.number}`, right, car.url, kids.length > 0));
+        const word = kind === "draft" ? "Cut" : kind === "ready" ? "Ready" : kind === "green" ? "Green" : "Under way";
+        const right = kind === "draft" ? `draft · ready by ${upcoming?.readyBy ?? ""}` : kind === "ready" ? `leaves ${upcoming?.at ?? ""}` : kind === "green" ? "checks green · waiting for merge" : kind === "failed" ? "failed" : `${e.finished}/${e.total} checks`;
+        rows.push(headRow(`rt-car-${tr.project}`, kind === "failed" ? "failed" : kind === "under" ? "running" : kind === "green" ? "done" : "next", `${pre}${word} · #${car.number}`, right, car.url, kids.length > 0));
         board(tr.project);
       }
       deps.forEach((d, i) => {
