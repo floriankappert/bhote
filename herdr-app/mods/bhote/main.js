@@ -3963,7 +3963,9 @@ export default class Bhote extends View {
           let car = null, riders = [], last = null;
           const ridersOf = async (base, head) => JSON.parse((await cachedGh(["api", `repos/${slug}/compare/${base}...${head}`, "--jq", '[.commits[] | select(.commit.message | startswith("Merge pull request")) | {m: (.commit.message | split("\n")), a: .author.login}]'])).stdout)
             .map((c) => { const n = /^Merge pull request #(\d+) from [^/]+\/(?!sync\/)/.exec(c.m[0]); return n ? { number: Number(n[1]), title: (c.m.slice(1).find((x) => x.trim()) ?? "").trim(), author: c.a ?? "" } : null; }).filter(Boolean).reverse();
-          try { car = JSON.parse((await cachedGh(["pr", "list", "-R", slug, "--state", "open", "--base", mainBr, "--search", "head:train/", "--limit", "5", "--json", "number,url,title,statusCheckRollup,isDraft,headRefName"])).stdout)[0] ?? null; } catch (_e) { /* no trip known */ }
+          try { car = JSON.parse((await cachedGh(["pr", "list", "-R", slug, "--state", "open", "--base", mainBr, "--search", "head:train/", "--limit", "10", "--json", "number,url,title,statusCheckRollup,isDraft,headRefName"])).stdout)
+            // the cut carrier is the draft train/<cut time UTC>-1; a red train is searched with more carriers (-2, -3: no drafts, CI starts at once), probes are train/probe-<time>
+            .filter((x) => !/^train\/probe-/.test(x.headRefName)).sort((a, b) => (b.isDraft - a.isDraft) || (/-1$/.test(b.headRefName) - /-1$/.test(a.headRefName)) || a.number - b.number)[0] ?? null; } catch (_e) { /* no trip known */ }
           // what sits on the train: with a carrier the pull requests the cut took along (main..carrier), the rest of develop rides with the next train
           let later = [];
           try {
