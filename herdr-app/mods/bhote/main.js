@@ -243,6 +243,8 @@ function trainDepartures(proj) {
   const d = new Date(), now = d.getHours() * 60 + d.getMinutes();
   return times.map((x) => ({ x, dm: x > now ? x - now : x - now + 1440 })).sort((a, b) => a.dm - b.dm).map(({ x, dm }) => ({
     since: (now - x + 1440) % 1440,   // (minutes since it last left)
+    dm,   // (minutes until it leaves)
+    freezeAt: `${String(Math.floor(((x - 180 + 1440) % 1440) / 60)).padStart(2, "0")}:${String(((x - 180 + 1440) % 1440) % 60).padStart(2, "0")}`,   // (the freeze begins three hours before)
     at: `${String(Math.floor(x / 60)).padStart(2, "0")}:${String(x % 60).padStart(2, "0")}`,
     in: dm >= 60 ? `${Math.floor(dm / 60)} h ${dm % 60} min` : `${dm} min` }));
 }
@@ -4012,16 +4014,19 @@ export default class Bhote extends View {
         rows.push(headRow(`rt-last-${tr.project}`, "done", `${pre}Last train · ${hm}`, `${tr.last.riders.length} PR${tr.last.riders.length === 1 ? "" : "s"} · ${ago(tr.last.at)}`, tr.last.url, lk.length > 0 && !lastShut, (cx) => { try { setShared("bhote.trainLastShut", !lastShut); } catch (_e) { /* not kept */ } cx.notify(); }, lastShut));
         if (!lastShut) lk.forEach((r, i) => rows.push(kidRow(`rt-lk-${tr.project}-${i}`, r, i === lk.length - 1, r.url, true)));
       }
-      if (leaving) { rows.push(headRow(`rt-leave-${tr.project}`, "running", `${pre}Departing · ${leaving.at}`, `${leaving.since} min ago`, url, kids.length > 0)); board(tr.project + "-l"); }
+      if (leaving) { rows.push(headRow(`rt-leave-${tr.project}`, "running", `${pre}Departing · ${leaving.at} · freeze`, `${leaving.since} min ago`, url, kids.length > 0)); board(tr.project + "-l"); }
       if (car) {
         const bad = car.checks.some((c) => c.state === "failed") && !car.checks.some((c) => c.state === "running");
         const e = this.checkEstimate(car.checks);
-        rows.push(headRow(`rt-car-${tr.project}`, bad ? "failed" : "running", `${pre}Under way · #${car.number}`, bad ? "failed" : `${e.finished}/${e.total} checks`, car.url, kids.length > 0));
+        rows.push(headRow(`rt-car-${tr.project}`, bad ? "failed" : "running", `${pre}Under way · #${car.number} · freeze`, bad ? "failed" : `${e.finished}/${e.total} checks`, car.url, kids.length > 0));
         board(tr.project);
       }
       deps.forEach((d, i) => {
         const first = i === 0 && !car && !leaving;
-        rows.push(headRow(`rt-dep-${tr.project}-${d.at}`, first ? "next" : "later", `${pre}${d.at}`, first ? `next · in ${d.in}` : `in ${d.in}`, url, first && kids.length > 0));
+        // the freeze: three hours before a departure nothing is merged into develop (except review fixes) until the train has been merged into main
+        const frozen = d.dm <= 180;
+        const right = frozen ? `frozen · in ${d.in}` : first ? `next · freeze from ${d.freezeAt}` : `in ${d.in}`;
+        rows.push(headRow(`rt-dep-${tr.project}-${d.at}`, first ? "next" : "later", `${pre}${d.at}${frozen ? " · freeze" : ""}`, right, url, first && kids.length > 0));
         if (first) board(tr.project);
       });
     }
