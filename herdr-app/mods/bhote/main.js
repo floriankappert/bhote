@@ -2115,9 +2115,9 @@ export default class Bhote extends View {
             .child(h_flex().absolute().inset_0().children([0, 1, 2, 3, 4].map((i) => div().flex_1().h_full().when(i < 4, (e) => e.border_r(1).border_color(t.chrome)))))); };
     const name = (a) => a.profile === "claude" ? "Main" : "Alternative";
     // folded: the divider carries per account the 5-hour and the week figure, in the colour of the higher one
-    const mini = (a) => { const f5 = a.five_hour?.used, f7 = a.seven_day?.used;
-      return div().flex_none().text_size(11).text_color(a.error ? t.dim : colorOf(Math.max(f5 ?? 0, f7 ?? 0)))
-        .child(`${list.length > 1 ? name(a) + " " : ""}${a.error ? (a.error.startsWith("Rate limited") ? "rate limited" : "error") : `5h ${f5 != null ? Math.round(f5) + "%" : "–"} · week ${f7 != null ? Math.round(f7) + "%" : "–"}`}`); };
+    const ringOf = (u) => svg(`mods/bhote/ring-${Math.max(0, Math.min(100, Math.round((u ?? 0) / 5) * 5))}.svg`).size(13).flex_none().text_color(u == null ? t.dim : colorOf(u));
+    const mini = (a) => h_flex().flex_none().gap(3).items_center().child(a.error ? div().w(7).h(7).rounded(4).flex_none().bg(a.error.startsWith("Rate limited") ? t.dim : t.blocked) : ringOf(a.five_hour?.used))
+      .when(!a.error, (e) => e.child(ringOf(a.seven_day?.used)));   // (a ring per figure: the 5 hours, then the week)
     return [v_flex().flex_none().pt(4).pb(12)
       .child(this.sectionHead(t, "usage-head", "Claude usage", shut, this.guard((_e, cx) => { setShared("bhote.usageShut", !shut); cx.notify(); }), shut ? list.map(mini) : []))
       .children((shut ? [] : list).map((a) => h_flex().id(`usage-${a.profile}`).px(15).py(3).gap(8).items_center()
@@ -3210,7 +3210,7 @@ export default class Bhote extends View {
     // folded: the divider carries the newest commit (its subject and how long ago)
     const nw = folded ? c?.list?.[0] : null;
     const head = this.dividerCaption(t, "Commit inspector", [
-      ...(nw ? [div().flex_none().max_w(200).truncate().text_size(11).text_color(t.muted).child(`${nw.subject.replace(/^[A-Za-z][\w .\/-]{0,28}(\([^)]*\))?:\s+(?=\S)/, "")} · ${ago(nw.time)}`)]
+      ...(nw ? [h_flex().flex_none().gap(4).items_center().child(div().w(7).h(7).rounded(4).flex_none().bg(t.accent)).child(div().text_size(11).text_color(t.muted).child(ago(nw.time)))]
         : f.branch ? [div().flex_none().max_w(150).truncate().text_size(11).text_color(t.muted).child(f.branch)] : []),
       ...(c && c.dirty > 0 ? [div().flex_none().text_size(11).text_color(t.ansi3).child(`${c.dirty} uncommitted`)] : []), toggle]);
     if (folded) return [v_flex().id("commit-inspector").flex_none().pt(4).pb(5).child(head)];
@@ -3986,15 +3986,20 @@ export default class Bhote extends View {
         const proj = this.projects.find((q) => q.title === tr.project), car = tr.carrier, all = trainDepartures(proj);
         const leaving = !car && tr.riders.length > 0 ? all.filter((d) => d.since <= 10).sort((a, b) => a.since - b.since)[0] : null;
         const nx = all.find((d) => d !== leaving), pre = list.length > 1 ? `${tr.project} · ` : "";
-        let text, right, spin = false, color = t.accent;
+        // icons first: a pause (the freeze), a dot or a spinner (the state), then only the time or the number
+        let text, spin = false, color = t.accent, frozen = false;
         if (car) {
           const bad = car.checks.some((c) => c.state === "failed") && !car.checks.some((c) => c.state === "running"), e = this.checkEstimate(car.checks);
-          text = `Under way · #${car.number} · freeze`; right = bad ? "failed" : `${e.finished}/${e.total} checks`; spin = !bad; color = bad ? t.blocked : t.working;
-        } else if (leaving) { text = `Departing · ${leaving.at} · freeze`; right = `${leaving.since} min ago`; spin = true; color = t.working; }
-        else if (nx && nx.dm <= 180) { text = `${nx.at} · freeze`; right = `in ${nx.in}`; color = t.ansi3; }
-        else if (nx) { text = nx.at; right = `freeze from ${nx.freezeAt}`; }
-        else { text = "no departure known"; right = ""; color = t.dim; }
-        return div().flex_none().max_w(230).truncate().text_size(11).text_color(color).child(`${pre}${text}${right ? " · " + right : ""}`);
+          text = `#${car.number}${bad ? "" : ` ${e.finished}/${e.total}`}`; spin = !bad; color = bad ? t.blocked : t.working; frozen = true;
+        } else if (leaving) { text = leaving.at; spin = true; color = t.working; frozen = true; }
+        else if (nx && nx.dm <= 180) { text = nx.at; color = t.ansi3; frozen = true; }
+        else if (nx) { text = nx.at; }
+        else { text = "–"; color = t.dim; }
+        return h_flex().flex_none().gap(4).items_center()
+          .when(list.length > 1, (e) => e.child(div().text_size(11).text_color(t.dim).child(tr.project.slice(0, 3))))
+          .when(frozen, (e) => e.child(svg("mods/bhote/pause.svg").size(11).flex_none().text_color(t.ansi3)))
+          .child(spin ? div().w(9).flex_none().text_color(color).text_size(10).frames(SPIN, 90) : div().w(7).h(7).rounded(4).flex_none().bg(color))
+          .child(div().text_size(11).text_color(t.muted).child(text));
       });
     const head = this.dividerCaption(t, "Release train", [...(folded ? sum : on ? [div().flex_none().text_size(11).text_color(t.muted).child(`${on} on board`)] : []), toggle]);
     if (folded) return [v_flex().id("release-train").flex_none().pt(4).pb(5).child(head)];
