@@ -3701,7 +3701,7 @@ export default class Bhote extends View {
                 const cks = [
                   ...sts.map((x) => checkOf({ __typename: "StatusContext", context: x.context, state: String(x.state).toUpperCase(), targetUrl: x.target_url, startedAt: x.created_at, completedAt: x.state === "pending" ? "" : x.updated_at })),
                   ...runs.map((x) => checkOf({ __typename: "CheckRun", name: x.name, status: String(x.status).toUpperCase(), conclusion: x.conclusion, detailsUrl: x.html_url, startedAt: x.started_at })),
-                ];
+                ].filter((c) => this.checkKept(c) && !/^dependabot( updates)?$/i.test(c.name));   // (a Dependabot run on main is no part of the pipeline: its red must not turn the deployment red)
                 this.observeChecks(p.title, cks);
                 const age = Date.now() / 1000 - secOf(cm.date);
                 const shown = cks.filter((c) => c.state === "running" || (c.state === "failed" && age < 3 * 3600));
