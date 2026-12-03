@@ -245,7 +245,7 @@ function trainDepartures(proj) {
   return times.map((x) => ({ x, dm: x > now ? x - now : x - now + 1440 })).sort((a, b) => a.dm - b.dm).map(({ x, dm }) => ({
     since: (now - x + 1440) % 1440,   // (minutes since it last left)
     dm,   // (minutes until it leaves)
-    cutAt: hm(x - 180), readyBy: hm(x - 60),   // (the cut: three hours before the departure, the draft pull request is to be ready one hour before)
+    cutAt: hm(x - PLANE_CUT), readyBy: hm(x - PLANE_READY),   // (the cut: three hours before the departure, the draft pull request is to be ready one hour before)
     at: hm(x),
     in: dm >= 60 ? `${Math.floor(dm / 60)} h ${dm % 60} min` : `${dm} min` }));
 }
@@ -258,10 +258,22 @@ function noPrefix(title) {
 // Where a project's train stands (the cut model: develop stays open; three hours before a departure its head is cut into a draft pull request train/<time>-1 into main,
 // it is reviewed, set to ready (at the latest an hour before), then CI runs once and it is merged): draft | ready | under (CI runs) | failed | leaving | cut (the cut is due) | next
 // The departure a carrier belongs to: its branch carries the cut time (UTC, train/YYYYMMDD-HHMM-n), the departure is three hours after it (the cut may lag a few minutes).
+// The train's own setting (GET /api/admin/release-train: cut_hours, ready_hours), read now and then through the secret store (env imsread); until it is known: cut 3 h, ready 1 h before the departure.
+let PLANE_CUT = 180, PLANE_READY = 60, planeCfgAt = 0;
+async function loadPlaneConfig() {
+  if (Date.now() - planeCfgAt < 600000) return;
+  planeCfgAt = Date.now();
+  try {
+    const r = await exec("sh", ["-c", `PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; bhote env run imsread -- sh -c 'curl -s -m 15 -H "x-api-key: $IMS_PROD_API_KEY" https://ims-api.bilendo.de/api/admin/release-train'`], { timeout: 30000 });
+    const c = JSON.parse(r.stdout)?.config;
+    if (c && c.cut_hours > 0) { PLANE_CUT = c.cut_hours * 60; PLANE_READY = (c.ready_hours ?? 1) * 60; }
+    else planeCfgAt = Date.now() - 540000;   // (no answer: asks again in a minute)
+  } catch (_e) { planeCfgAt = Date.now() - 540000; }
+}
 function carrierDeparture(car, all) {
   const m = /^train\/(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(car?.branch ?? "");
   if (!m) return null;
-  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) + 175 * 60000), want = d.getHours() * 60 + d.getMinutes();
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) + (PLANE_CUT - 5) * 60000), want = d.getHours() * 60 + d.getMinutes();
   return all.find((x) => { const [h, mi] = x.at.split(":").map(Number); const diff = (h * 60 + mi - want + 1440) % 1440; return diff <= 30; }) ?? null;
 }
 function trainPhase(tr, all) {
@@ -275,7 +287,7 @@ function trainPhase(tr, all) {
     // not a draft any more: CI runs (under), is red (failed) or is through and green (green: only the merge is missing); no check yet = ready
     kind = car.draft ? "draft" : !car.checks.length ? "ready" : bad ? "failed" : live ? "under" : "green";
   } else if (leaving) kind = "leaving";
-  else if (nx && nx.dm <= 180) kind = "cut";
+  else if (nx && nx.dm <= PLANE_CUT) kind = "cut";
   return { car, leaving, nx, kind, cd: car ? (carrierDeparture(car, all) ?? nx) : null };
 }
 function nextTrainInfo(proj) {
@@ -3964,6 +3976,7 @@ export default class Bhote extends View {
     if (!list.length) { if (this.trains.length) { this.trains = []; cx.notify(); } if (this.projects.length) this.trainAt = Date.now(); return; }
     this.trainLoading = true;
     cx.spawn(async (cx) => {
+      { const was = PLANE_CUT; await loadPlaneConfig(); if (PLANE_CUT !== was) cx.notify(); }
       try {
         await this.cfgPromise;
         const out = [];
@@ -4107,16 +4120,16 @@ export default class Bhote extends View {
             return tr.last && lastAt >= s - 600000 && lastAt - s <= 3 * 3600000 ? ["DEPARTED", GRN, 0.7] : ["—", t.dim, 0.5];
           }
           if (d !== openSlot) return ["NOT OPEN YET", t.dim, 0.55];
-          return d.dm > 180 ? ["BOARDING OPEN", GRN, null] : !tr.riders.length ? ["NO PASSENGERS", t.dim, null] : 180 - d.dm > 10 ? ["CUT OVERDUE · SYNC?", t.blocked, null] : ["BOARDING CLOSING", PUR, 0.8];
+          return d.dm > PLANE_CUT ? ["BOARDING OPEN", GRN, null] : !tr.riders.length ? ["NO PASSENGERS", t.dim, null] : PLANE_CUT - d.dm > 10 ? ["CUT OVERDUE · SYNC?", t.blocked, null] : ["BOARDING CLOSING", PUR, 0.8];
         };
         // the small grey figure of a row depends on its status: boarding open = how long it stays open; after the cut = time to departure; departing/late = how long under way; arrived = landing time
         const hmin = (m) => { m = Math.max(0, Math.round(m)); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}m`; };
         const clock = (sec) => { const x = new Date(sec * 1000); return `${String(x.getHours()).padStart(2, "0")}:${String(x.getMinutes()).padStart(2, "0")}`; };
         const note = (d, label, idx) => {
-          if (label === "BOARDING OPEN") return hmin(d.dm - 180);
+          if (label === "BOARDING OPEN") return hmin(d.dm - PLANE_CUT);
           if (label === "NOT OPEN YET") return idx > 0 ? (slotsRef[idx - 1]?.cutAt ?? "") : "";
           if (label === "—") return "";
-          if (label.startsWith("CUT OVERDUE")) return `+${hmin(180 - d.dm)}`;
+          if (label.startsWith("CUT OVERDUE")) return `+${hmin(PLANE_CUT - d.dm)}`;
           if (label === "BOARDING CLOSING") return "now";
           if (d.since < d.dm && /^(DEPARTING|LATE)/.test(label)) return `+${hmin(d.since)}`;
           return hmin(d.dm);
@@ -4206,7 +4219,7 @@ export default class Bhote extends View {
       deps.forEach((d, i) => {
         const first = i === 0 && !car && !leaving;
         // before the cut: when it is due; the cut is three hours before the departure
-        const right = first ? (d.dm > 180 ? `closes ${d.cutAt}` : !tr.riders.length ? `no passengers` : 180 - d.dm > 10 ? `cut overdue` : `closes now`) : `in ${d.in}`;
+        const right = first ? (d.dm > PLANE_CUT ? `closes ${d.cutAt}` : !tr.riders.length ? `no passengers` : PLANE_CUT - d.dm > 10 ? `cut overdue` : `closes now`) : `in ${d.in}`;
         rows.push(headRow(`rt-dep-${tr.project}-${d.at}`, first ? "next" : "later", `${pre}${d.at}`, right, url, (first && kids.length > 0) || (i === 0 && !!car && laterKids.length > 0)));
         if (first) board(tr.project);
         else if (i === 0 && car) board(tr.project + "-n", laterKids);
