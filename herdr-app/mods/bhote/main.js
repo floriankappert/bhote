@@ -4152,7 +4152,7 @@ export default class Bhote extends View {
           .when(!(tr.arrived ?? []).length, (e) => e.child(div().px(10).h(28).flex().items_center().text_size(9.5).font_family(mono).text_color(t.dim).child("NO ARRIVALS YET")));
         const other = view === "arrivals" ? "Departures" : "Arrivals";
         rows.push(h_flex().id(`rt-bh-${tr.project}`).flex_none().px(12).pt(4).pb(2).gap(8).items_center()
-          .child(div().w(24).h(24).flex_none().flex().items_center().justify_center().rounded(5).bg(YEL).border(1).border_color("#111").child(svg("mods/bhote/plane.svg").size(16).text_color("#111")))
+          .child(div().w(24).h(24).flex_none().flex().items_center().justify_center().rounded(5).bg(YEL).border(1).border_color("#111").child(svg(view === "arrivals" ? "mods/bhote/plane-land.svg" : "mods/bhote/plane.svg").size(16).text_color("#111")))
           .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(view === "arrivals" ? "Arrivals" : "Departures"))
           .child(div().id(`rt-tab-${tr.project}`).flex_none().px(9).h(22).flex().items_center().rounded(11).border(1).border_color(t.border).text_size(11).text_color(t.muted).cursor_pointer()
             .hover((e) => e.bg(t.hover).text_color(t.foreground))
