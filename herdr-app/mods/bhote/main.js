@@ -4080,7 +4080,7 @@ export default class Bhote extends View {
       deps.forEach((d, i) => {
         const first = i === 0 && !car && !leaving;
         // before the cut: when it is due; the cut is three hours before the departure
-        const right = first ? (d.dm > 180 ? `closes ${d.cutAt}` : !tr.riders.length ? `no riders` : 180 - d.dm > 10 ? `not closed` : `closes now`) : `in ${d.in}`;
+        const right = first ? (d.dm > 180 ? `closes ${d.cutAt}` : !tr.riders.length ? `no passengers` : 180 - d.dm > 10 ? `not closed` : `closes now`) : `in ${d.in}`;
         rows.push(headRow(`rt-dep-${tr.project}-${d.at}`, first ? "next" : "later", `${pre}${d.at}`, right, url, (first && kids.length > 0) || (i === 0 && !!car && laterKids.length > 0)));
         if (first) board(tr.project);
         else if (i === 0 && car) board(tr.project + "-n", laterKids);
