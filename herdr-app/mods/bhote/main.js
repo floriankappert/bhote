@@ -4078,7 +4078,7 @@ export default class Bhote extends View {
         const status = (d) => {
           const mine = cd && d === cd, passed = d.since < 12 * 60 && d.since < d.dm;
           if (mine) {
-            return kind === "draft" ? ["BOARDING CLOSED", PUR, null] : kind === "ready" ? ["DISPATCHING", BLU, null] : kind === "green" ? ["READY TO DEPART", GRN, null]
+            return kind === "draft" ? ["BOARDING CLOSED", PUR, null] : kind === "ready" ? ["DISPATCHING", BLU, null] : kind === "green" ? (d.since < d.dm && d.since >= 5 ? [`LATE ${d.since} MIN`, AMB, null] : ["READY TO DEPART", GRN, null])
               : kind === "failed" ? ["STOPPED", t.blocked, null] : ["DEPARTING " + (() => { const e = this.checkEstimate(car.checks); return `${e.finished}/${e.total}`; })(), AMB, null];
           }
           if (leaving && d === leaving) return ["DEPARTING", AMB, null];
@@ -4087,7 +4087,7 @@ export default class Bhote extends View {
             return tr.last && lastAt >= s - 600000 && lastAt - s <= 3 * 3600000 ? ["DEPARTED", GRN, 0.7] : ["—", t.dim, 0.5];
           }
           if (d !== openSlot) return ["NOT OPEN YET", t.dim, 0.55];
-          return d.dm > 180 ? ["BOARDING OPEN", GRN, null] : !tr.riders.length ? ["NO PASSENGERS", t.dim, null] : ["BOARDING CLOSING", PUR, 0.8];
+          return d.dm > 180 ? ["BOARDING OPEN", GRN, null] : !tr.riders.length ? ["NO PASSENGERS", t.dim, null] : 180 - d.dm > 10 ? ["NOT CLOSED", t.blocked, null] : ["BOARDING CLOSING", PUR, 0.8];
         };
         // the last flight is the first row (its pull request id, the slot it left from); then the departures still to come, the one with a carrier or under way first
         const lastShut = lastIsShut;
@@ -4099,15 +4099,20 @@ export default class Bhote extends View {
         if (tr.last && tr.last.riders.length > 8) lastKids.push({ text: `and ${tr.last.riders.length - 8} more`, right: "", url: "" });
         const tiles = (at, dim) => at.split("").map((ch) => ch === ":" ? div().w(5).flex_none().flex().justify_center().text_size(11).font_family(mono).text_color(YEL).child(":")
           : div().w(10).h(17).flex_none().flex().items_center().justify_center().rounded(2).bg("#14171c").border(1).border_color("#232831").text_size(11).font_family(mono).text_color(YEL).child(ch));
-        const line = (id, at, flight, closes, dot, label, color, op, open, onDot) => h_flex().id(id).px(10).h(28).gap(6).items_center().cursor_pointer()
+        const line = (id, at, flight, closes, dot, label, color, op, open, onDot) => {
+          // what runs or does not fit blinks: a departing flight, a stopped one, a late one, boarding that did not close
+          const blink = /^(DEPARTING|STOPPED|LATE|NOT CLOSED)/.test(label);
+          return h_flex().id(id).px(10).h(28).gap(6).items_center().cursor_pointer()
           .border_b(1).border_color("#151922").hover((e) => e.bg("#0c1017")).on_click(this.guard(() => { if (open) this.open(open); }))
           .child(col(66, h_flex().gap(1).items_center().children(tiles(at))))
           .child(col(52, div().text_size(10.5).font_family(mono).text_color(t.foreground).opacity(op ?? 1).child(flight)))
           .child(col(40, div().text_size(10.5).font_family(mono).text_color(t.muted).opacity(op ?? 1).child(closes)))
           .child(h_flex().flex_1().min_w(0).gap(5).items_center().opacity(op ?? 1)
-            .child(div().w(8).h(8).rounded(4).flex_none().bg(dot ? "#05070a" : color).when(!!dot, (e) => e.border(2).border_color(color))
-              .when(!!onDot, (e) => e.id(`${id}-dot`).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => { cx.stop_propagation(); onDot(cx); })))
+            .child(blink ? div().w(9).flex_none().text_size(10).text_color(color).frames(["●", "●", "●", "○"], 450)
+              : div().w(8).h(8).rounded(4).flex_none().bg(dot ? "#05070a" : color).when(!!dot, (e) => e.border(2).border_color(color))
+                .when(!!onDot, (e) => e.id(`${id}-dot`).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => { cx.stop_propagation(); onDot(cx); })))
             .child(div().flex_1().min_w(0).truncate().text_size(9.5).font_family(mono).font_semibold().text_color(color).child(label)));
+        };
         const boardEl = v_flex().id(`rt-board-${tr.project}`).flex_none().mx(10).my(4).rounded(8).bg("#05070a").border(1).border_color(t.border).overflow_hidden()
           .when(!!tr.last, (e) => e.child(line(`rt-lastrow-${tr.project}`, lastHm, `PR-${tr.last.number}`, lastSlot?.cutAt ?? "—", false, "DEPARTED", GRN, 0.85, tr.last.url,
             (cx) => { try { setShared("bhote.trainLastShut", !lastShut); } catch (_e) { /* not kept */ } cx.notify(); })))
