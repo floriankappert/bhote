@@ -4071,9 +4071,10 @@ export default class Bhote extends View {
       if (leaving) { rows.push(headRow(`rt-leave-${tr.project}`, "running", `${pre}Departing · ${leaving.at}`, `${leaving.since} min ago`, url, kids.length > 0)); board(tr.project + "-l"); }
       if (car) {
         const e = this.checkEstimate(car.checks);
-        const word = kind === "draft" ? "Cut" : kind === "ready" ? "Ready" : kind === "green" ? "Green" : "Under way";
-        const right = kind === "draft" ? `draft · ready by ${upcoming?.readyBy ?? ""}` : kind === "ready" ? `leaves ${upcoming?.at ?? ""}` : kind === "green" ? "checks green · waiting for merge" : kind === "failed" ? "failed" : `${e.finished}/${e.total} checks`;
-        rows.push(headRow(`rt-car-${tr.project}`, kind === "failed" ? "failed" : kind === "under" ? "running" : kind === "green" ? "done" : "next", `${pre}${upcoming?.at ?? ""} · ${word} · #${car.number}`, right, car.url, kids.length > 0));
+        // the words of a railway: boarding (the draft takes passengers), boarded (set to ready, CI not started), departing (CI runs), ready for departure (all green, only the merge is missing), stopped (red)
+        const word = kind === "draft" ? "Boarding" : kind === "ready" ? "Boarded" : kind === "green" ? "Ready for departure" : kind === "failed" ? "Stopped" : "Departing";
+        const right = kind === "draft" ? `boarding until ${upcoming?.readyBy ?? ""}` : kind === "ready" ? `leaves ${upcoming?.at ?? ""}` : kind === "green" ? "all green · merge is the departure" : kind === "failed" ? "checks failed" : `${e.finished}/${e.total} checks`;
+        rows.push(headRow(`rt-car-${tr.project}`, kind === "failed" ? "failed" : kind === "under" ? "running" : kind === "green" ? "done" : "next", `${pre}${upcoming?.at ?? ""} · ${word}`, right, car.url, kids.length > 0));
         board(tr.project);
       }
       deps.forEach((d, i) => {
