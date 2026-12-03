@@ -4068,6 +4068,52 @@ export default class Bhote extends View {
         rows.push(headRow(`rt-last-${tr.project}`, "done", `${pre}Last flight · ${hm}`, `${tr.last.riders.length} PR${tr.last.riders.length === 1 ? "" : "s"} · ${ago(tr.last.at)}`, tr.last.url, lk.length > 0 && !lastShut, (cx) => { try { setShared("bhote.trainLastShut", !lastShut); } catch (_e) { /* not kept */ } cx.notify(); }, false));   // (the last train is a filled green dot, folded or not)
         if (!lastShut) lk.forEach((r, i) => rows.push(kidRow(`rt-lk-${tr.project}-${i}`, r, i === lk.length - 1, r.url, true)));
       }
+      // The departure board (test; shared "bhote.planeBoard" = false brings the list back): every departure of the day with its flight number, when boarding closes, and its status
+      let boardOn = true;
+      try { boardOn = shared("bhote.planeBoard") !== false; } catch (_e) { boardOn = true; }
+      if (boardOn && all.length) {
+        const mono = settings()?.font_family ?? "Menlo", YEL = "#f5c518", AMB = "#fbbf24", PUR = t.ansi5 ?? "#a78bfa", BLU = t.ansi4 ?? "#60a5fa", GRN = t.ansi2 ?? t.done;
+        const status = (d) => {
+          const mine = cd && d === cd, passed = d.since < 12 * 60 && d.since < d.dm;
+          if (mine) {
+            return kind === "draft" ? ["BOARDING CLOSED", PUR, null] : kind === "ready" ? ["DISPATCHING", BLU, null] : kind === "green" ? ["READY TO DEPART", GRN, null]
+              : kind === "failed" ? ["STOPPED", t.blocked, null] : ["DEPARTING " + (() => { const e = this.checkEstimate(car.checks); return `${e.finished}/${e.total}`; })(), AMB, null];
+          }
+          if (leaving && d === leaving) return ["DEPARTING", AMB, null];
+          if (passed) {
+            const lastAt = tr.last ? tr.last.at * 1000 : 0, s = Date.now() - d.since * 60000;
+            return tr.last && lastAt >= s - 600000 && lastAt - s <= 3 * 3600000 ? ["DEPARTED", GRN, 0.7] : ["—", t.dim, 0.5];
+          }
+          return d.dm > 180 ? ["BOARDING OPEN", t.dim, null] : !tr.riders.length ? ["NO PASSENGERS", t.dim, null] : ["BOARDING CLOSING", PUR, 0.8];
+        };
+        const slots = [...all].sort((a, b) => a.at.localeCompare(b.at));
+        const col = (w2, el) => div().w(w2).flex_none().child(el);
+        const th = (txt) => div().text_size(9).font_family(mono).text_color(t.dim).child(txt);
+        const boardEl = v_flex().id(`rt-board-${tr.project}`).flex_none().mx(10).my(4).rounded(8).bg("#05070a").border(1).border_color(t.border).overflow_hidden()
+          .child(h_flex().px(10).h(22).gap(6).items_center().border_b(1).border_color(YEL)
+            .child(col(66, th("TIME"))).child(col(52, th("FLIGHT"))).child(col(40, th("CLOSES"))).child(div().flex_1().min_w(0).child(th("STATUS"))))
+          .children(slots.map((d, i) => {
+            const [label, color, op] = status(d), mine = cd && d === cd;
+            const dig = d.at.split("").map((ch, k) => ch === ":" ? div().w(5).flex_none().flex().justify_center().text_size(11).font_family(mono).text_color(YEL).child(":")
+              : div().w(10).h(17).flex_none().flex().items_center().justify_center().rounded(2).bg("#14171c").border(1).border_color("#232831").text_size(11).font_family(mono).text_color(YEL).child(ch));
+            return h_flex().id(`rt-slot-${tr.project}-${d.at}`).px(10).h(28).gap(6).items_center().cursor_pointer().opacity(op ?? 1)
+              .when(i < slots.length - 1, (e) => e.border_b(1).border_color("#151922")).hover((e) => e.bg("#0c1017"))
+              .on_click(this.guard(() => { const u = mine && car ? car.url : url; if (u) this.open(u); }))
+              .child(col(66, h_flex().gap(1).items_center().children(dig)))
+              .child(col(52, div().text_size(10.5).font_family(mono).text_color(t.foreground).child("RP-" + d.at.replace(":", ""))))
+              .child(col(40, div().text_size(10.5).font_family(mono).text_color(t.muted).child(d.cutAt)))
+              .child(h_flex().flex_1().min_w(0).gap(5).items_center()
+                .child(div().w(8).h(8).rounded(4).flex_none().bg(color).when(label === "READY TO DEPART", (e) => e.bg("#05070a").border(2).border_color(color)))
+                .child(div().flex_1().min_w(0).truncate().text_size(9.5).font_family(mono).font_semibold().text_color(color).child(label)));
+          }));
+        rows.push(boardEl);
+        const crew = car ? kids : tr.riders.length && upcoming ? kids : [];
+        if (crew.length) {
+          rows.push(div().flex_none().px(15).pt(2).pb(1).text_size(10.5).text_color(t.dim).child(`${crew.length > 8 ? tr.riders.length : crew.length} passenger${tr.riders.length === 1 ? "" : "s"} · RP-${(upcoming?.at ?? "").replace(":", "")}`));
+          board(tr.project, crew);
+        }
+        continue;
+      }
       if (leaving) { rows.push(headRow(`rt-leave-${tr.project}`, "running", `${pre}Departing · ${leaving.at}`, `${leaving.since} min ago`, url, kids.length > 0)); board(tr.project + "-l"); }
       if (car) {
         const e = this.checkEstimate(car.checks);
