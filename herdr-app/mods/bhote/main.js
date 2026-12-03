@@ -4073,7 +4073,7 @@ export default class Bhote extends View {
         const e = this.checkEstimate(car.checks);
         // the words of a railway: boarding (the draft takes passengers), boarded (set to ready, CI not started), departing (CI runs), ready for departure (all green, only the merge is missing), stopped (red)
         const word = kind === "draft" ? "Boarding" : kind === "ready" ? "Boarded" : kind === "green" ? "Ready for departure" : kind === "failed" ? "Stopped" : "Departing";
-        const right = kind === "draft" ? `boarding until ${upcoming?.readyBy ?? ""}` : kind === "ready" ? `leaves ${upcoming?.at ?? ""}` : kind === "green" ? "all green · merge is the departure" : kind === "failed" ? "checks failed" : `${e.finished}/${e.total} checks`;
+        const right = kind === "draft" ? `boarding until ${upcoming?.readyBy ?? ""}` : kind === "ready" ? `leaves ${upcoming?.at ?? ""}` : kind === "green" ? (upcoming && upcoming.since <= 120 && upcoming.dm > 1200 ? `late · due ${upcoming.at}, ${upcoming.since} min ago` : `on plan · ${upcoming?.at ?? ""}`) : kind === "failed" ? "checks failed" : `${e.finished}/${e.total} checks`;
         rows.push(headRow(`rt-car-${tr.project}`, kind === "failed" ? "failed" : kind === "under" ? "running" : kind === "green" ? "done" : "next", `${pre}${upcoming?.at ?? ""} · ${word}`, right, car.url, kids.length > 0));
         board(tr.project);
       }
