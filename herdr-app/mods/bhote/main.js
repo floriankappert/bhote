@@ -4092,7 +4092,7 @@ export default class Bhote extends View {
             if (d.since < d.dm && d.since < 180 && kind !== "failed" && kind !== "under") return d.since < 10 ? ["DEPARTING", AMB, null] : [`LATE ${d.since} MIN`, AMB, null];
             return kind === "draft" ? ["BOARDING CLOSED", PUR, null] : kind === "ready" ? ["DISPATCHING", BLU, null]
               : kind === "green" ? (tr.riders.length ? ["READY TO DEPART", GRN, null] : ["CANCELLED (EMPTY)", t.muted, null])
-              : kind === "failed" ? ["STOPPED", t.blocked, null] : ["DEPARTING " + (() => { const e = this.checkEstimate(car.checks); return `${e.finished}/${e.total}`; })(), AMB, null];
+              : kind === "failed" ? ["STOPPED", t.blocked, null] : ["DISPATCHING " + (() => { const e = this.checkEstimate(car.checks); return `${e.finished}/${e.total}`; })(), BLU, null];
           }
           if (leaving && d === leaving) return ["DEPARTING", AMB, null];
           if (passed) {
