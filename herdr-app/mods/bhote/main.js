@@ -4092,7 +4092,7 @@ export default class Bhote extends View {
             return tr.last && lastAt >= s - 600000 && lastAt - s <= 3 * 3600000 ? ["DEPARTED", GRN, 0.7] : ["—", t.dim, 0.5];
           }
           if (d !== openSlot) return ["NOT OPEN YET", t.dim, 0.55];
-          return d.dm > 180 ? ["BOARDING OPEN", GRN, null] : !tr.riders.length ? ["NO PASSENGERS", t.dim, null] : 180 - d.dm > 10 ? ["NOT CLOSED", t.blocked, null] : ["BOARDING CLOSING", PUR, 0.8];
+          return d.dm > 180 ? ["BOARDING OPEN", GRN, null] : !tr.riders.length ? ["NO PASSENGERS", t.dim, null] : 180 - d.dm > 10 ? ["CUT OVERDUE · SYNC?", t.blocked, null] : ["BOARDING CLOSING", PUR, 0.8];
         };
         // the last flight is the first row (its pull request id, the slot it left from); then the departures still to come, the one with a carrier or under way first
         const lastShut = lastIsShut;
@@ -4112,7 +4112,7 @@ export default class Bhote extends View {
         try { opened = shared("bhote.planeOpen") ?? {}; } catch (_e) { opened = {}; }
         const line = (id, at, flight, closes, dot, label, color, op, open, list) => {
           // what runs or does not fit blinks: a departing flight, a stopped one, a late one, boarding that did not close
-          const blink = /^(DEPARTING|STOPPED|LATE|NOT CLOSED)/.test(label);
+          const blink = /^(DEPARTING|STOPPED|LATE|CUT OVERDUE)/.test(label);
           const key = `${tr.project}-${id}`, isOpen = opened[key] === true, has = list.length > 0;
           const rowEl = h_flex().id(id).px(10).h(28).gap(6).items_center().cursor_pointer()
             .border_b(1).border_color("#151922").hover((e) => e.bg("#0c1017")).on_click(this.guard(() => { if (open) this.open(open); }))
@@ -4177,7 +4177,7 @@ export default class Bhote extends View {
       deps.forEach((d, i) => {
         const first = i === 0 && !car && !leaving;
         // before the cut: when it is due; the cut is three hours before the departure
-        const right = first ? (d.dm > 180 ? `closes ${d.cutAt}` : !tr.riders.length ? `no passengers` : 180 - d.dm > 10 ? `not closed` : `closes now`) : `in ${d.in}`;
+        const right = first ? (d.dm > 180 ? `closes ${d.cutAt}` : !tr.riders.length ? `no passengers` : 180 - d.dm > 10 ? `cut overdue` : `closes now`) : `in ${d.in}`;
         rows.push(headRow(`rt-dep-${tr.project}-${d.at}`, first ? "next" : "later", `${pre}${d.at}`, right, url, (first && kids.length > 0) || (i === 0 && !!car && laterKids.length > 0)));
         if (first) board(tr.project);
         else if (i === 0 && car) board(tr.project + "-n", laterKids);
