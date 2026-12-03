@@ -3951,7 +3951,7 @@ export default class Bhote extends View {
   // The projects that run a merge train (a Train stage in the runbook), each with what GitHub told about it (the riders, the carrier), nothing yet when it has not answered.
   trainList() {
     return this.projects.filter((p) => postStages(p).some((l) => l.split(" (")[0] === "Train"))
-      .map((p) => this.trains.find((x) => x.project === p.title) ?? { project: p.title, slug: "", riders: [], later: [], carrier: null });
+      .map((p) => this.trains.find((x) => x.project === p.title) ?? { project: p.title, slug: "", riders: [], later: [], arrived: [], carrier: null });
   }
 
   // The merge train of the projects (left panel): the trip that is under way (the open carrier pull request train/<time>-<n> into main) and the riders, the pull
@@ -3969,7 +3969,7 @@ export default class Bhote extends View {
           const m = /^github\.com\/([^/]+\/[^/]+)$/i.exec(repo);
           if (!m) continue;
           const slug = m[1], mainBr = p.deployBranches[p.deployBranches.length - 1] || "main";
-          let car = null, riders = [], last = null;
+          let car = null, riders = [], last = null; const arrived = [];
           const ridersOf = async (base, head) => JSON.parse((await cachedGh(["api", `repos/${slug}/compare/${base}...${head}`, "--jq", '[.commits[] | select(.commit.message | startswith("Merge pull request")) | {m: (.commit.message | split("\n")), a: .author.login}]'])).stdout)
             .map((c) => { const n = /^Merge pull request #(\d+) from [^/]+\/(?!sync\/)/.exec(c.m[0]); return n ? { number: Number(n[1]), title: (c.m.slice(1).find((x) => x.trim()) ?? "").trim(), author: c.a ?? "" } : null; }).filter(Boolean).reverse();
           try { car = JSON.parse((await cachedGh(["pr", "list", "-R", slug, "--state", "open", "--base", mainBr, "--search", "head:train/", "--limit", "10", "--json", "number,url,title,statusCheckRollup,isDraft,headRefName"])).stdout)
@@ -3983,18 +3983,20 @@ export default class Bhote extends View {
           } catch (_e) { /* develop not known: no riders shown */ }
           // the last trip that went: the newest merged carrier pull request; what rode on it = the pull requests between the two parents of its merge commit (kept: it does not change)
           try {
-            const mp = JSON.parse((await cachedGh(["pr", "list", "-R", slug, "--state", "merged", "--base", mainBr, "--search", "head:train/", "--limit", "1", "--json", "number,url,mergedAt,mergeCommit"])).stdout)[0];
-            if (mp) {
-              const keep = (this.trainLastKept ??= {});
+            const mps = JSON.parse((await cachedGh(["pr", "list", "-R", slug, "--state", "merged", "--base", mainBr, "--search", "head:train/", "--limit", "4", "--json", "number,url,mergedAt,mergeCommit,headRefName"])).stdout);
+            const keep = (this.trainLastKept ??= {});
+            for (const mp of mps) {
               if (!keep[mp.number] && mp.mergeCommit?.oid) {
                 const par = JSON.parse((await cachedGh(["api", `repos/${slug}/commits/${mp.mergeCommit.oid}`, "--jq", "[.parents[].sha]"])).stdout);
                 if (par.length >= 2) keep[mp.number] = await ridersOf(par[0], par[1]);
               }
-              last = { number: mp.number, url: mp.url, at: secOf(mp.mergedAt), riders: keep[mp.number] ?? [] };
+              arrived.push({ number: mp.number, url: mp.url, at: secOf(mp.mergedAt), branch: mp.headRefName, riders: keep[mp.number] ?? [] });
             }
+            arrived.sort((a, b) => b.at - a.at);
+            last = arrived[0] ?? null;
           } catch (_e) { /* the last trip is not known */ }
           const cks = car ? (car.statusCheckRollup ?? []).map(checkOf).filter((c) => this.checkKept(c)) : [];
-          out.push({ project: p.title, slug, riders, later, last, carrier: car ? { number: car.number, url: car.url, title: car.title, branch: car.headRefName, draft: !!car.isDraft, checks: cks } : null });
+          out.push({ project: p.title, slug, riders, later, last, arrived, carrier: car ? { number: car.number, url: car.url, title: car.title, branch: car.headRefName, draft: !!car.isDraft, checks: cks } : null });
         }
         this.trainAt = Date.now();
         if (JSON.stringify(out) !== JSON.stringify(this.trains)) { this.trains = out; cx.notify(); }
@@ -4135,13 +4137,29 @@ export default class Bhote extends View {
             .child(div().flex_none().text_size(9).font_family(mono).text_color(t.dim).child(r.right ?? ""))));
         };
         const paxFor = (d) => (cd && d === cd) || (d === leaving && !car) ? tr.riders : d === openSlot ? (car ? (tr.later ?? []) : tr.riders) : [];
-        const boardEl = v_flex().id(`rt-board-${tr.project}`).flex_none().mx(10).my(4).rounded(8).bg("#05070a").border(1).border_color(t.border).overflow_hidden()
+        const depEl = v_flex().id(`rt-board-${tr.project}`).flex_none().mx(10).my(4).rounded(8).bg("#05070a").border(1).border_color(t.border).overflow_hidden()
           .when(!!tr.last, (e) => e.child(line(`rt-lastrow-${tr.project}`, lastHm, `PR-${tr.last.number}`, lastSlot?.cutAt ?? "—", false, deployLive ? "DEPARTING" : "DEPARTED", deployLive ? AMB : GRN, deployLive ? null : 0.85, tr.last.url, tr.last.riders)))
           .children(slots.map((d) => {
             const [label, color, op] = status(d), mine = cd && d === cd;
             return line(`rt-slot-${tr.project}-${d.at}`, d.at, mine && car ? `PR-${car.number}` : "—", d.cutAt, label.startsWith("READY"), label, color, op, mine && car ? car.url : url, paxFor(d));
           }));
-        rows.push(boardEl);
+        // Departures or Arrivals (a tab on the right): the arrivals are the last four flights that landed, i.e. the carriers merged into main
+        const view = (() => { try { return shared("bhote.planeView") === "arrivals" ? "arrivals" : "departures"; } catch (_e) { return "departures"; } })();
+        const shortAgo = (sec) => { const m = Math.max(0, Math.floor((Date.now() / 1000 - sec) / 60)); return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
+        const arrEl = v_flex().id(`rt-arrivals-${tr.project}`).flex_none().mx(10).my(4).rounded(8).bg("#05070a").border(1).border_color(t.border).overflow_hidden()
+          .children((tr.arrived ?? []).slice(0, 4).map((a) => { const x = new Date(a.at * 1000), hmA = `${String(x.getHours()).padStart(2, "0")}:${String(x.getMinutes()).padStart(2, "0")}`;
+            return line(`rt-arr-${tr.project}-${a.number}`, hmA, `PR-${a.number}`, shortAgo(a.at), false, a.riders.length ? "ARRIVED" : "ARRIVED (EMPTY)", a.riders.length ? GRN : t.muted, a.riders.length ? null : 0.85, a.url, a.riders); }))
+          .when(!(tr.arrived ?? []).length, (e) => e.child(div().px(10).h(28).flex().items_center().text_size(9.5).font_family(mono).text_color(t.dim).child("NO ARRIVALS YET")));
+        const other = view === "arrivals" ? "Departures" : "Arrivals";
+        rows.push(h_flex().id(`rt-bh-${tr.project}`).flex_none().px(12).pt(4).pb(2).gap(8).items_center()
+          .child(div().w(24).h(24).flex_none().flex().items_center().justify_center().rounded(5).bg(YEL).border(1).border_color("#111").child(svg("mods/bhote/plane.svg").size(16).text_color("#111")))
+          .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(view === "arrivals" ? "Arrivals" : "Departures"))
+          .child(div().id(`rt-tab-${tr.project}`).flex_none().px(9).h(22).flex().items_center().rounded(11).border(1).border_color(t.border).text_size(11).text_color(t.muted).cursor_pointer()
+            .hover((e) => e.bg(t.hover).text_color(t.foreground))
+            .on_click(this.guard((_e, cx) => { try { setShared("bhote.planeView", view === "arrivals" ? "departures" : "arrivals"); } catch (_e2) { /* not kept */ } cx.notify(); }))
+            .child(`${other} ›`)));
+        rows.push(view === "arrivals" ? arrEl : depEl);
+        if (view === "arrivals") continue;
         continue;
       }
       if (leaving) { rows.push(headRow(`rt-leave-${tr.project}`, "running", `${pre}Departing · ${leaving.at}`, `${leaving.since} min ago`, url, kids.length > 0)); board(tr.project + "-l"); }
