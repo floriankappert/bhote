@@ -4102,6 +4102,18 @@ export default class Bhote extends View {
           if (d !== openSlot) return ["NOT OPEN YET", t.dim, 0.55];
           return d.dm > 180 ? ["BOARDING OPEN", GRN, null] : !tr.riders.length ? ["NO PASSENGERS", t.dim, null] : 180 - d.dm > 10 ? ["CUT OVERDUE · SYNC?", t.blocked, null] : ["BOARDING CLOSING", PUR, 0.8];
         };
+        // the small grey figure of a row depends on its status: boarding open = how long it stays open; after the cut = time to departure; departing/late = how long under way; arrived = landing time
+        const hmin = (m) => { m = Math.max(0, Math.round(m)); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}m`; };
+        const clock = (sec) => { const x = new Date(sec * 1000); return `${String(x.getHours()).padStart(2, "0")}:${String(x.getMinutes()).padStart(2, "0")}`; };
+        const note = (d, label, idx) => {
+          if (label === "BOARDING OPEN") return hmin(d.dm - 180);
+          if (label === "NOT OPEN YET") return idx > 0 ? (slotsRef[idx - 1]?.cutAt ?? "") : "";
+          if (label === "—") return "";
+          if (label.startsWith("CUT OVERDUE")) return `+${hmin(180 - d.dm)}`;
+          if (label === "BOARDING CLOSING") return "now";
+          if (d.since < d.dm && /^(DEPARTING|LATE)/.test(label)) return `+${hmin(d.since)}`;
+          return hmin(d.dm);
+        };
         // the last flight is the first row (its pull request id, the slot it left from); then the departures still to come, the one with a carrier or under way first
         const lastShut = lastIsShut;
         // the last flight has merged but the servers still build and deploy it on main: it is still departing
@@ -4109,6 +4121,7 @@ export default class Bhote extends View {
         const deployLive = !!tr.last && Date.now() / 1000 - tr.last.at < 3 * 3600 && this.builds.some((b) => b.project === tr.project && b.branch === mainB && b.state === "running");
         const lastSlot = tr.last ? all.filter((d) => d.since < d.dm && Date.now() - d.since * 60000 <= tr.last.at * 1000 + 600000).sort((a, b) => a.since - b.since)[0] : null;
         const lastHm = tr.last ? (lastSlot?.at ?? (() => { const x = new Date(tr.last.at * 1000); return `${String(x.getHours()).padStart(2, "0")}:${String(x.getMinutes()).padStart(2, "0")}`; })()) : "";
+        let slotsRef = [];
         const slots = all.filter((d) => (cd && d === cd) || d === leaving || !(d.since < d.dm)).sort((a, b) => (((cd && b === cd) || b === leaving) - ((cd && a === cd) || a === leaving)) || a.dm - b.dm);
         const col = (w2, el) => div().w(w2).flex_none().child(el);
         const tiles = (at) => at.split("").map((ch) => ch === ":" ? div().w(5).flex_none().flex().justify_center().text_size(11).font_family(mono).text_color(YEL).child(":")
@@ -4147,17 +4160,17 @@ export default class Bhote extends View {
         };
         const paxFor = (d) => (cd && d === cd) || (d === leaving && !car) ? tr.riders : d === openSlot ? (car ? (tr.later ?? []) : tr.riders) : [];
         const depEl = v_flex().id(`rt-board-${tr.project}`).flex_none().mx(10).my(4).rounded(8).bg("#05070a").border(1).border_color(t.border).overflow_hidden()
-          .when(!!tr.last, (e) => e.child(line(`rt-lastrow-${tr.project}`, lastHm, `PR-${tr.last.number}`, lastSlot?.cutAt ?? "—", false, tr.last.min != null ? `ARRIVED (${tr.last.min} MIN)` : deployLive ? "DEPARTING" : "DEPARTED", tr.last.min != null || !deployLive ? GRN : AMB, tr.last.min != null || deployLive ? null : 0.85, tr.last.url, tr.last.riders)))
-          .children(slots.map((d) => {
+          .when(!!tr.last, (e) => e.child(line(`rt-lastrow-${tr.project}`, lastHm, `PR-${tr.last.number}`, tr.last.landed ? clock(tr.last.landed) : deployLive ? `+${hmin((Date.now() / 1000 - tr.last.at) / 60)}` : clock(tr.last.at), false, tr.last.min != null ? `ARRIVED (${tr.last.min} MIN)` : deployLive ? "DEPARTING" : "DEPARTED", tr.last.min != null || !deployLive ? GRN : AMB, tr.last.min != null || deployLive ? null : 0.85, tr.last.url, tr.last.riders)))
+          .children((slotsRef = slots).map((d, si) => {
             const [label, color, op] = status(d), mine = cd && d === cd;
-            return line(`rt-slot-${tr.project}-${d.at}`, d.at, mine && car ? `PR-${car.number}` : "—", d.cutAt, label.startsWith("READY"), label, color, op, mine && car ? car.url : url, paxFor(d));
+            return line(`rt-slot-${tr.project}-${d.at}`, d.at, mine && car ? `PR-${car.number}` : "—", note(d, label, si), label.startsWith("READY"), label, color, op, mine && car ? car.url : url, paxFor(d));
           }));
         // Departures or Arrivals (a tab on the right): the arrivals are the last four flights that landed, i.e. the carriers merged into main
         const view = (() => { try { return shared("bhote.planeView") === "arrivals" ? "arrivals" : "departures"; } catch (_e) { return "departures"; } })();
         const shortAgo = (sec) => { const m = Math.max(0, Math.floor((Date.now() / 1000 - sec) / 60)); return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
         const arrEl = v_flex().id(`rt-arrivals-${tr.project}`).flex_none().mx(10).my(4).rounded(8).bg("#05070a").border(1).border_color(t.border).overflow_hidden()
           .children((tr.arrived ?? []).slice(0, 4).map((a) => { const x = new Date(a.at * 1000), hmA = `${String(x.getHours()).padStart(2, "0")}:${String(x.getMinutes()).padStart(2, "0")}`;
-            return line(`rt-arr-${tr.project}-${a.number}`, hmA, `PR-${a.number}`, shortAgo(a.at), false, a.min != null ? `ARRIVED (${a.riders.length ? "" : "EMPTY · "}${a.min} MIN)` : a.riders.length ? "ARRIVED" : "ARRIVED (EMPTY)", a.riders.length ? GRN : t.muted, a.riders.length ? null : 0.85, a.url, a.riders); }))
+            return line(`rt-arr-${tr.project}-${a.number}`, hmA, `PR-${a.number}`, a.landed ? clock(a.landed) : shortAgo(a.at), false, a.min != null ? `ARRIVED (${a.riders.length ? "" : "EMPTY · "}${a.min} MIN)` : a.riders.length ? "ARRIVED" : "ARRIVED (EMPTY)", a.riders.length ? GRN : t.muted, a.riders.length ? null : 0.85, a.url, a.riders); }))
           .when(!(tr.arrived ?? []).length, (e) => e.child(div().px(10).h(28).flex().items_center().text_size(9.5).font_family(mono).text_color(t.dim).child("NO ARRIVALS YET")));
         const other = view === "arrivals" ? "Departures" : "Arrivals";
         rows.push(h_flex().id(`rt-bh-${tr.project}`).flex_none().px(12).pt(4).pb(2).gap(8).items_center()
