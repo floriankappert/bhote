@@ -4078,7 +4078,10 @@ export default class Bhote extends View {
         const status = (d) => {
           const mine = cd && d === cd, passed = d.since < 12 * 60 && d.since < d.dm;
           if (mine) {
-            return kind === "draft" ? ["BOARDING CLOSED", PUR, null] : kind === "ready" ? ["DISPATCHING", BLU, null] : kind === "green" ? (d.since < d.dm && d.since >= 5 ? [`LATE ${d.since} MIN`, AMB, null] : tr.riders.length ? ["READY TO DEPART", GRN, null] : ["CANCELLED (EMPTY)", t.muted, null])
+            // the departure time is reached and the carrier is not merged yet: the servers are at it now (the merge, then the build and the deploy on main)
+            if (d.since < d.dm && d.since < 180 && kind !== "failed" && kind !== "under") return d.since < 10 ? ["DEPARTING", AMB, null] : [`LATE ${d.since} MIN`, AMB, null];
+            return kind === "draft" ? ["BOARDING CLOSED", PUR, null] : kind === "ready" ? ["DISPATCHING", BLU, null]
+              : kind === "green" ? (tr.riders.length ? ["READY TO DEPART", GRN, null] : ["CANCELLED (EMPTY)", t.muted, null])
               : kind === "failed" ? ["STOPPED", t.blocked, null] : ["DEPARTING " + (() => { const e = this.checkEstimate(car.checks); return `${e.finished}/${e.total}`; })(), AMB, null];
           }
           if (leaving && d === leaving) return ["DEPARTING", AMB, null];
@@ -4091,6 +4094,9 @@ export default class Bhote extends View {
         };
         // the last flight is the first row (its pull request id, the slot it left from); then the departures still to come, the one with a carrier or under way first
         const lastShut = lastIsShut;
+        // the last flight has merged but the servers still build and deploy it on main: it is still departing
+        const mainB = proj?.deployBranches?.[proj.deployBranches.length - 1] || "main";
+        const deployLive = !!tr.last && Date.now() / 1000 - tr.last.at < 3 * 3600 && this.builds.some((b) => b.project === tr.project && b.branch === mainB && b.state === "running");
         const lastSlot = tr.last ? all.filter((d) => d.since < d.dm && Date.now() - d.since * 60000 <= tr.last.at * 1000 + 600000).sort((a, b) => a.since - b.since)[0] : null;
         const lastHm = tr.last ? (lastSlot?.at ?? (() => { const x = new Date(tr.last.at * 1000); return `${String(x.getHours()).padStart(2, "0")}:${String(x.getMinutes()).padStart(2, "0")}`; })()) : "";
         const slots = all.filter((d) => (cd && d === cd) || d === leaving || !(d.since < d.dm)).sort((a, b) => (((cd && b === cd) || b === leaving) - ((cd && a === cd) || a === leaving)) || a.dm - b.dm);
@@ -4130,7 +4136,7 @@ export default class Bhote extends View {
         };
         const paxFor = (d) => (cd && d === cd) || (d === leaving && !car) ? tr.riders : d === openSlot ? (car ? (tr.later ?? []) : tr.riders) : [];
         const boardEl = v_flex().id(`rt-board-${tr.project}`).flex_none().mx(10).my(4).rounded(8).bg("#05070a").border(1).border_color(t.border).overflow_hidden()
-          .when(!!tr.last, (e) => e.child(line(`rt-lastrow-${tr.project}`, lastHm, `PR-${tr.last.number}`, lastSlot?.cutAt ?? "—", false, "DEPARTED", GRN, 0.85, tr.last.url, tr.last.riders)))
+          .when(!!tr.last, (e) => e.child(line(`rt-lastrow-${tr.project}`, lastHm, `PR-${tr.last.number}`, lastSlot?.cutAt ?? "—", false, deployLive ? "DEPARTING" : "DEPARTED", deployLive ? AMB : GRN, deployLive ? null : 0.85, tr.last.url, tr.last.riders)))
           .children(slots.map((d) => {
             const [label, color, op] = status(d), mine = cd && d === cd;
             return line(`rt-slot-${tr.project}-${d.at}`, d.at, mine && car ? `PR-${car.number}` : "—", d.cutAt, label.startsWith("READY"), label, color, op, mine && car ? car.url : url, paxFor(d));
