@@ -4098,8 +4098,8 @@ export default class Bhote extends View {
         const tiles = (at) => at.split("").map((ch) => ch === ":" ? div().w(5).flex_none().flex().justify_center().text_size(11).font_family(mono).text_color(YEL).child(":")
           : div().w(10).h(17).flex_none().flex().items_center().justify_center().rounded(2).bg("#14171c").border(1).border_color("#232831").text_size(11).font_family(mono).text_color(YEL).child(ch));
         // the passengers of a flight (its pull requests), shown under its row when the toggle on the right is open
-        const paxOf = (list) => { const x = list.slice(0, 8).map((r) => ({ text: `#${r.number} ${noPrefix(r.title)}`, right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
-          if (list.length > 8) x.push({ text: `and ${list.length - 8} more`, right: "", url: "" }); return x; };
+        const paxOf = (list) => { const x = list.slice(0, 8).map((r) => ({ num: `#${r.number}`, text: noPrefix(r.title), right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
+          if (list.length > 8) x.push({ num: "", text: `and ${list.length - 8} more`, right: "", url: "" }); return x; };
         let opened = {};
         try { opened = shared("bhote.planeOpen") ?? {}; } catch (_e) { opened = {}; }
         const line = (id, at, flight, closes, dot, label, color, op, open, list) => {
@@ -4122,9 +4122,9 @@ export default class Bhote extends View {
                 .child(svg(isOpen ? "mods/bhote/chevron-up.svg" : "mods/bhote/chevron-down.svg").size(12))
               : div().w(18).flex_none());
           if (!has || !isOpen) return rowEl;
-          return v_flex().flex_none().child(rowEl).children(paxOf(list).map((r, i) => h_flex().id(`${id}-p${i}`).px(10).pl(28).h(20).gap(6).items_center().bg("#080b10").cursor_pointer()
+          return v_flex().flex_none().child(rowEl).children(paxOf(list).map((r, i) => h_flex().id(`${id}-p${i}`).px(10).h(20).gap(8).items_center().bg("#080b10").cursor_pointer()
             .hover((e) => e.bg("#0c1017")).on_click(this.guard(() => { if (r.url) this.open(r.url); }))
-            .child(div().flex_none().text_size(9.5).font_family(mono).text_color(t.dim).child("└"))
+            .when(!!r.num, (e) => e.child(div().flex_none().text_size(9.5).font_family(mono).text_color(YEL).child(r.num)))
             .child(div().flex_1().min_w(0).truncate().text_size(9.5).font_family(mono).text_color(t.muted).child(r.text))
             .child(div().flex_none().text_size(9).font_family(mono).text_color(t.dim).child(r.right ?? ""))));
         };
