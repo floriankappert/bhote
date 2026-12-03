@@ -4132,7 +4132,6 @@ export default class Bhote extends View {
           if (!has || !isOpen) return rowEl;
           return v_flex().flex_none().child(rowEl).children(paxOf(list).map((r, i) => h_flex().id(`${id}-p${i}`).px(10).h(20).gap(8).items_center().bg("#080b10").cursor_pointer()
             .hover((e) => e.bg("#0c1017")).on_click(this.guard(() => { if (r.url) this.open(r.url); }))
-            .child(div().w(14).flex_none())
             .child(div().w(8).flex_none().text_size(10).font_family(mono).text_color(t.dim).child("└"))
             .when(!!r.num, (e) => e.child(div().flex_none().text_size(9.5).font_family(mono).text_color(YEL).child(r.num)))
             .child(div().flex_1().min_w(0).truncate().text_size(9.5).font_family(mono).text_color(t.muted).child(r.text))
