@@ -4073,6 +4073,8 @@ export default class Bhote extends View {
       // The departure board (test; shared "bhote.planeBoard" = false brings the list back): the last flight, then the departures to come, each with the pull request id of its carrier
       if (boardOn && all.length) {
         const mono = settings()?.font_family ?? "Menlo", YEL = "#f5c518", AMB = "#fbbf24", PUR = t.ansi5 ?? "#a78bfa", BLU = t.ansi4 ?? "#60a5fa", GRN = t.ansi2 ?? t.done;
+        // check-in goes to one flight only: the first whose boarding has not closed (a pull request merged now rides with it); the ones after it are not open yet
+        const openSlot = all.filter((d) => !(d.since < d.dm) && d !== cd && d !== leaving).sort((a, b) => a.dm - b.dm)[0];
         const status = (d) => {
           const mine = cd && d === cd, passed = d.since < 12 * 60 && d.since < d.dm;
           if (mine) {
@@ -4084,7 +4086,8 @@ export default class Bhote extends View {
             const lastAt = tr.last ? tr.last.at * 1000 : 0, s = Date.now() - d.since * 60000;
             return tr.last && lastAt >= s - 600000 && lastAt - s <= 3 * 3600000 ? ["DEPARTED", GRN, 0.7] : ["—", t.dim, 0.5];
           }
-          return d.dm > 180 ? ["BOARDING OPEN", t.dim, null] : !tr.riders.length ? ["NO PASSENGERS", t.dim, null] : ["BOARDING CLOSING", PUR, 0.8];
+          if (d !== openSlot) return ["NOT OPEN YET", t.dim, 0.55];
+          return d.dm > 180 ? ["BOARDING OPEN", GRN, null] : !tr.riders.length ? ["NO PASSENGERS", t.dim, null] : ["BOARDING CLOSING", PUR, 0.8];
         };
         // the last flight is the first row (its pull request id, the slot it left from); then the departures still to come, the one with a carrier or under way first
         const lastShut = lastIsShut;
