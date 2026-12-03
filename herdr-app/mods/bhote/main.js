@@ -4078,7 +4078,7 @@ export default class Bhote extends View {
         const status = (d) => {
           const mine = cd && d === cd, passed = d.since < 12 * 60 && d.since < d.dm;
           if (mine) {
-            return kind === "draft" ? ["BOARDING CLOSED", PUR, null] : kind === "ready" ? ["DISPATCHING", BLU, null] : kind === "green" ? (d.since < d.dm && d.since >= 5 ? [`LATE ${d.since} MIN`, AMB, null] : ["READY TO DEPART", GRN, null])
+            return kind === "draft" ? ["BOARDING CLOSED", PUR, null] : kind === "ready" ? ["DISPATCHING", BLU, null] : kind === "green" ? (d.since < d.dm && d.since >= 5 ? [`LATE ${d.since} MIN`, AMB, null] : [tr.riders.length ? "READY TO DEPART" : "READY · EMPTY", GRN, null])
               : kind === "failed" ? ["STOPPED", t.blocked, null] : ["DEPARTING " + (() => { const e = this.checkEstimate(car.checks); return `${e.finished}/${e.total}`; })(), AMB, null];
           }
           if (leaving && d === leaving) return ["DEPARTING", AMB, null];
@@ -4133,7 +4133,7 @@ export default class Bhote extends View {
           .when(!!tr.last, (e) => e.child(line(`rt-lastrow-${tr.project}`, lastHm, `PR-${tr.last.number}`, lastSlot?.cutAt ?? "—", false, "DEPARTED", GRN, 0.85, tr.last.url, tr.last.riders)))
           .children(slots.map((d) => {
             const [label, color, op] = status(d), mine = cd && d === cd;
-            return line(`rt-slot-${tr.project}-${d.at}`, d.at, mine && car ? `PR-${car.number}` : "—", d.cutAt, label === "READY TO DEPART", label, color, op, mine && car ? car.url : url, paxFor(d));
+            return line(`rt-slot-${tr.project}-${d.at}`, d.at, mine && car ? `PR-${car.number}` : "—", d.cutAt, label.startsWith("READY"), label, color, op, mine && car ? car.url : url, paxFor(d));
           }));
         rows.push(boardEl);
         continue;
