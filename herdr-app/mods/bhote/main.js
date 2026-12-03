@@ -442,6 +442,8 @@ async function apiGet(key, argv) {
   throw new Error(entry.error || "no data");
 }
 
+// what the pipeline on main builds or releases (build-backend, release-frontend, ...) and the deploy that belongs to it: a flight has arrived when every deploy that its pipeline planned has run through (a pure frontend, portal or backend pipeline plans only its own)
+const DEPLOYS = [["build-backend", "deploy-ecs-backend"], ["release-frontend", "deploy-frontend"], ["release-portal", "deploy-portal"], ["build-collab", "deploy-ecs-collab"]];
 const secOf = (iso) => { const n = Date.parse(iso ?? ""); return Number.isFinite(n) ? Math.floor(n / 1000) : 0; };
 
 // This machine's name in bhote's tasks: "Mac" on macOS (HOST), else the short hostname.
@@ -3998,7 +4000,7 @@ export default class Bhote extends View {
               if (!lk[mp.number] && mp.mergeCommit?.oid && Date.now() / 1000 - secOf(mp.mergedAt) < 6 * 3600) {
                 try {   // arrived only when the frontend AND the backend deploy have run through
                   const sts = JSON.parse((await cachedGh(["api", `repos/${slug}/commits/${mp.mergeCommit.oid}/status`, "--jq", "[.statuses[]|{n:.context,s:.state,t:.updated_at}]"])).stdout);
-                  if (sts.length && sts.every((x) => x.s === "success") && ["deploy-frontend", "deploy-ecs-backend"].every((j) => sts.some((x) => x.n.endsWith(j)))) { const end = Math.max(...sts.map((x) => secOf(x.t))); lk[mp.number] = { landed: end, min: Math.max(0, Math.round((end - secOf(mp.mergedAt)) / 60)) }; }
+                  if (sts.length && sts.every((x) => x.s === "success") && DEPLOYS.some((d) => sts.some((x) => x.n.endsWith(d[1]))) && DEPLOYS.every((d) => !sts.some((x) => x.n.endsWith(d[0])) || sts.some((x) => x.n.endsWith(d[1])))) { const end = Math.max(...sts.map((x) => secOf(x.t))); lk[mp.number] = { landed: end, min: Math.max(0, Math.round((end - secOf(mp.mergedAt)) / 60)) }; }
                 } catch (_e) { /* not known yet: the next look asks again */ }
               }
               arrived.push({ number: mp.number, url: mp.url, at: secOf(mp.mergedAt), branch: mp.headRefName, riders: keep[mp.number] ?? [], landed: lk[mp.number]?.landed ?? 0, min: lk[mp.number]?.min ?? null, hot });
