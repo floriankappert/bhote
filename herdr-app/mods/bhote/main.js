@@ -289,7 +289,7 @@ function nextTrainInfo(proj) {
 }
 function nextTrain(proj) {
   const n = nextTrainInfo(proj);
-  return n ? `waits for the train at ${n.at} · in ${n.in}` : "waits for the next train";
+  return n ? `waits for the plane at ${n.at} · in ${n.in}` : "waits for the next plane";
 }
 
 // o: hasPR, tests (ok | failed | running | none | waiting), merged, target (the branch it is merged into), off (deployments not watched),
@@ -4025,7 +4025,7 @@ export default class Bhote extends View {
           : icon ? svg(`mods/bhote/${icon}.svg`).size(12).flex_none().text_color(color) : div().w(7).h(7).rounded(4).flex_none().bg(color))
         .child(div().text_size(11).text_color(t.muted).child(text));
     });
-    const head = this.dividerCaption(t, "Release train", [...(folded ? sum : on ? [div().flex_none().text_size(11).text_color(t.muted).child(`${on} on board`)] : []), toggle]);
+    const head = this.dividerCaption(t, "Release plane", [...(folded ? sum : on ? [div().flex_none().text_size(11).text_color(t.muted).child(`${on} on board`)] : []), toggle]);
     if (folded) return [v_flex().id("release-train").flex_none().pt(4).pb(5).child(head)];
     const many = list.length > 1, rows = [];
     let lastIsShut = false;
@@ -4065,14 +4065,14 @@ export default class Bhote extends View {
         const lk = tr.last.riders.slice(0, 8).map((r) => ({ text: `#${r.number} ${noPrefix(r.title)}`, right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
         if (tr.last.riders.length > 8) lk.push({ text: `and ${tr.last.riders.length - 8} more`, right: "", url: "" });
         const d = new Date(tr.last.at * 1000), hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-        rows.push(headRow(`rt-last-${tr.project}`, "done", `${pre}Last train · ${hm}`, `${tr.last.riders.length} PR${tr.last.riders.length === 1 ? "" : "s"} · ${ago(tr.last.at)}`, tr.last.url, lk.length > 0 && !lastShut, (cx) => { try { setShared("bhote.trainLastShut", !lastShut); } catch (_e) { /* not kept */ } cx.notify(); }, false));   // (the last train is a filled green dot, folded or not)
+        rows.push(headRow(`rt-last-${tr.project}`, "done", `${pre}Last flight · ${hm}`, `${tr.last.riders.length} PR${tr.last.riders.length === 1 ? "" : "s"} · ${ago(tr.last.at)}`, tr.last.url, lk.length > 0 && !lastShut, (cx) => { try { setShared("bhote.trainLastShut", !lastShut); } catch (_e) { /* not kept */ } cx.notify(); }, false));   // (the last train is a filled green dot, folded or not)
         if (!lastShut) lk.forEach((r, i) => rows.push(kidRow(`rt-lk-${tr.project}-${i}`, r, i === lk.length - 1, r.url, true)));
       }
       if (leaving) { rows.push(headRow(`rt-leave-${tr.project}`, "running", `${pre}Departing · ${leaving.at}`, `${leaving.since} min ago`, url, kids.length > 0)); board(tr.project + "-l"); }
       if (car) {
         const e = this.checkEstimate(car.checks);
-        // the words of a railway: boarding closed (the draft is cut, review runs), at the platform (set to ready, CI not started), departing (CI runs), ready for departure (all green, only the merge is missing), stopped (red)
-        const word = kind === "draft" ? "Boarding closed" : kind === "ready" ? "At the platform" : kind === "green" ? "Ready to depart" : kind === "failed" ? "Stopped" : "Departing";
+        // the words of a railway: boarding closed (the draft is cut, review runs), dispatching (set to ready, CI not started), departing (CI runs), ready for departure (all green, only the merge is missing), stopped (red)
+        const word = kind === "draft" ? "Boarding closed" : kind === "ready" ? "Dispatching" : kind === "green" ? "Ready to depart" : kind === "failed" ? "Stopped" : "Departing";
         const right = kind === "draft" ? `review till ${upcoming?.readyBy ?? ""}` : kind === "ready" ? "no checks yet" : kind === "green" ? (upcoming && upcoming.since <= 120 && upcoming.dm > 1200 ? `late · ${upcoming.since} min` : "on plan") : kind === "failed" ? "failed" : `${e.finished}/${e.total} checks`;
         rows.push(headRow(`rt-car-${tr.project}`, kind === "failed" ? "failed" : kind === "under" ? "running" : kind === "green" ? "done" : "next", `${pre}${upcoming?.at ?? ""} · ${word}`, right, car.url, kids.length > 0, null, kind === "green"));   // (ready for departure: a green border, not filled)
         board(tr.project);
@@ -4120,8 +4120,8 @@ export default class Bhote extends View {
         .child(div().truncate().text_size(11).text_color(t.muted).child(`⎇ ${pr.branch} · ${pr.project}`))
         .when(pr.kind === "pr" && (!pr.merged || pr.train), (el) => el.child(this.stageRow(t, pr)))
         .when(pr.train?.state === "waiting", (el) => el.child(div().text_size(11).text_color(t.dim).child(nextTrain(this.projects.find((q) => q.title === pr.project)))))
-        .when(pr.train?.state === "running", (el) => el.child(div().text_size(11).text_color(t.working).child(pr.train.carrier ? `on the train · carrier #${pr.train.carrier}` : "on the train")))
-        .when(pr.train?.state === "failed", (el) => el.child(div().text_size(11).text_color(t.blocked).child("left out by the train (train-failed): open a new pull request with the fix")))
+        .when(pr.train?.state === "running", (el) => el.child(div().text_size(11).text_color(t.working).child(pr.train.carrier ? `on the plane · carrier #${pr.train.carrier}` : "on the train")))
+        .when(pr.train?.state === "failed", (el) => el.child(div().text_size(11).text_color(t.blocked).child("left out by the plane (train-failed): open a new pull request with the fix")))
         .when(pr.checks.length > 0 && running.length > 0, (el) => {
           const e = this.checkEstimate(pr.checks);
           return el.child(h_flex().gap(8).items_center().text_size(11).text_color(t.working)
@@ -4759,7 +4759,7 @@ export default class Bhote extends View {
       else if (car) {   // a trip of the merge train is under way: the way of everything on board is the trip's (one run for all)
         const cks = car.carrier.checks, bad = cks.some((c) => c.state === "failed") && !cks.some((c) => c.state === "running");
         stages = runbookStages(proj, { hasPR: true, tests: "ok", merged: true, target: "develop", train: { state: bad ? "failed" : "running" } });
-        ref = `Train #${car.carrier.number} · ${car.riders.length} on board`; rank = 1;
+        ref = `Plane #${car.carrier.number} · ${car.riders.length} on board`; rank = 1;
       }
       else if (pr) { stages = this.stagesOf(pr); ref = `#${pr.number} ${pr.title}`; rank = 5; }
       else { stages = runbookStages(proj, { hasPR: false, tests: "none", merged: false, target: "" }); ref = ""; rank = 9; }
