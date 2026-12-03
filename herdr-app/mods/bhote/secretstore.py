@@ -448,6 +448,65 @@ def remote(a, argv, machine):
     sys.stdout.write(r.stdout.decode()); return 0
 
 
+def remote_capture(argv, machine, inp=None):
+    """Like remote(), but returns the bytes the command printed (for pull: the value goes from the other machine's stdout into this store, never to a terminal)."""
+    me = os.path.abspath(__file__)
+    try:
+        home = subprocess.run(["hc", "exec", "--on", machine, 'mkdir -p "$HOME/.cache/bhote"; printf %s "$HOME"'], capture_output=True, timeout=30).stdout.decode().strip()
+        if not home.startswith("/"): raise Fail(f"{machine}: no answer")
+        with open(me, "rb") as f:
+            w = subprocess.run(["hc", "file", "write", "--on", machine, home + "/.cache/bhote/secretstore.py"], stdin=f, capture_output=True, timeout=30)
+        if w.returncode != 0: raise Fail(f"{machine}: could not copy the secret manager")
+        r = subprocess.run(["hc", "exec", "--on", machine, "python3 \"$HOME/.cache/bhote/secretstore.py\" " + " ".join(argv)], capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Fail(f"{machine}: {e}")
+    if r.returncode != 0: raise Fail(f"{machine}: {r.stderr.decode(errors='replace').strip()[:200] or 'failed'}")
+    return r.stdout
+
+
+def cmd_export(a):
+    """The other half of pull: prints the value on stdout, for a pull on another machine (hc exec). Not for agents or terminals."""
+    if (os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_CODE_SESSION_ID")) and os.environ.get("BHOTE_ALLOW_REVEAL") != "1":
+        raise Fail("export is not for agents: the value would end up in the chat. Use `bhote secret pull NAME` on the machine that needs it.")
+    if sys.stdout.isatty(): raise Fail("export prints the raw value: only for a pipe (bhote secret pull does that)")
+    ent = load_index().get(a.name)
+    if not ent: raise Fail(f"no secret {a.name} here")
+    v = read_value(a.name, ent)
+    if v is None: raise Fail(f"{a.name} cannot be read from {ent['backend']}")
+    sys.stdout.write(v)
+
+
+def cmd_pull(a):
+    """Takes secrets from another machine into this machine's own store (over the machine connection hc uses, nothing in kharka, nothing printed)."""
+    machines = [a.machine] if a.machine else machine_names()
+    if not machines: raise Fail("no other machine is connected (hc machine ls)")
+    res = []
+    for name in a.names:
+        check_name(name)
+        mine = load_index().get(name)
+        done = None
+        for m in machines:
+            try:
+                theirs = json.loads(remote_capture(["ls", "--json"], m)).get("secrets", [])
+                ent = next((x for x in theirs if x["name"] == name), None)
+                if not ent: continue
+                if mine and mine.get("fp") and mine.get("fp") == ent.get("fp"):
+                    done = {"name": name, "from": alias(m), "state": "same"}; break
+                if mine and not a.force:
+                    done = {"name": name, "from": alias(m), "state": "differs here: --force replaces it"}; break
+                v = remote_capture(["export", name], m).decode("utf-8", "surrogateescape")
+                if ent.get("fp") and fp_of(v) != ent["fp"]: raise Fail(f"{name}: the value that arrived does not match its fingerprint on {m}")
+                e = store(name, v, source=f"pull:{alias(m)}")
+                done = {"name": name, "from": alias(m), "state": "stored", **public(e)}; break
+            except (Fail, ValueError) as e:
+                done = {"name": name, "from": alias(m), "state": f"failed: {e}"}
+        res.append(done or {"name": name, "state": "not found on " + ", ".join(alias(m) for m in machines)})
+    if a.json: print(json.dumps({"pulled": res}))
+    else:
+        for r in res: print(f"{r['name']}: {r['state']}" + (f"  from {r['from']}" if r.get("from") else "") + (f"  {r['masked']}  fp {r['fp']}" if r.get("masked") else ""))
+    return 0 if all(r["state"] in ("stored", "same") for r in res) else 1
+
+
 def machine_names():
     try:
         r = subprocess.run(["hc", "machine", "ls", "--json"], capture_output=True, timeout=20)
@@ -1111,6 +1170,8 @@ def main(argv):
     add("import", cmd_import, ("--from-scan", {"action": "store_true"}), ("--config", {"action": "store_true"}), ("--migrate", {"action": "store_true"}), ("--skip", {}), ("--dry-run", {"action": "store_true"}))
     add("purge-context", cmd_purge, ("--dry-run", {"action": "store_true"}))
     add("machines", cmd_machines, ("--machine", {}))
+    add("pull", cmd_pull, ("--machine", {}), ("--force", {"action": "store_true"}), pos=[("names", {"nargs": "+"})])
+    add("export", cmd_export, pos=name)
     add("env", cmd_env)
     add("broker", cmd_broker, pos=[("action", {"nargs": "?"})])
     argv = list(argv)
