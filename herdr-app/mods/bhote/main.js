@@ -4065,7 +4065,7 @@ export default class Bhote extends View {
         const lk = tr.last.riders.slice(0, 8).map((r) => ({ text: `#${r.number} ${noPrefix(r.title)}`, right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
         if (tr.last.riders.length > 8) lk.push({ text: `and ${tr.last.riders.length - 8} more`, right: "", url: "" });
         const d = new Date(tr.last.at * 1000), hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-        rows.push(headRow(`rt-last-${tr.project}`, "done", `${pre}Last train · ${hm}`, `${tr.last.riders.length} PR${tr.last.riders.length === 1 ? "" : "s"} · ${ago(tr.last.at)}`, tr.last.url, lk.length > 0 && !lastShut, (cx) => { try { setShared("bhote.trainLastShut", !lastShut); } catch (_e) { /* not kept */ } cx.notify(); }, lastShut));
+        rows.push(headRow(`rt-last-${tr.project}`, "done", `${pre}Last train · ${hm}`, `${tr.last.riders.length} PR${tr.last.riders.length === 1 ? "" : "s"} · ${ago(tr.last.at)}`, tr.last.url, lk.length > 0 && !lastShut, (cx) => { try { setShared("bhote.trainLastShut", !lastShut); } catch (_e) { /* not kept */ } cx.notify(); }, false));   // (the last train is a filled green dot, folded or not)
         if (!lastShut) lk.forEach((r, i) => rows.push(kidRow(`rt-lk-${tr.project}-${i}`, r, i === lk.length - 1, r.url, true)));
       }
       if (leaving) { rows.push(headRow(`rt-leave-${tr.project}`, "running", `${pre}Departing · ${leaving.at}`, `${leaving.since} min ago`, url, kids.length > 0)); board(tr.project + "-l"); }
@@ -4074,7 +4074,7 @@ export default class Bhote extends View {
         // the words of a railway: boarding (the draft takes passengers), boarded (set to ready, CI not started), departing (CI runs), ready for departure (all green, only the merge is missing), stopped (red)
         const word = kind === "draft" ? "Boarding" : kind === "ready" ? "Boarded" : kind === "green" ? "Ready for departure" : kind === "failed" ? "Stopped" : "Departing";
         const right = kind === "draft" ? `boarding until ${upcoming?.readyBy ?? ""}` : kind === "ready" ? `leaves ${upcoming?.at ?? ""}` : kind === "green" ? (upcoming && upcoming.since <= 120 && upcoming.dm > 1200 ? `late · due ${upcoming.at}, ${upcoming.since} min ago` : `on plan · ${upcoming?.at ?? ""}`) : kind === "failed" ? "checks failed" : `${e.finished}/${e.total} checks`;
-        rows.push(headRow(`rt-car-${tr.project}`, kind === "failed" ? "failed" : kind === "under" ? "running" : kind === "green" ? "done" : "next", `${pre}${upcoming?.at ?? ""} · ${word}`, right, car.url, kids.length > 0));
+        rows.push(headRow(`rt-car-${tr.project}`, kind === "failed" ? "failed" : kind === "under" ? "running" : kind === "green" ? "done" : "next", `${pre}${upcoming?.at ?? ""} · ${word}`, right, car.url, kids.length > 0, null, kind === "green"));   // (ready for departure: a green border, not filled)
         board(tr.project);
       }
       deps.forEach((d, i) => {
