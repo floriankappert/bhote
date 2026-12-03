@@ -4073,14 +4073,14 @@ export default class Bhote extends View {
         const e = this.checkEstimate(car.checks);
         // the words of a railway: boarding closed (the draft is cut, review runs), awaiting signal (set to ready, CI not started), departing (CI runs), ready for departure (all green, only the merge is missing), stopped (red)
         const word = kind === "draft" ? "Boarding closed" : kind === "ready" ? "Awaiting signal" : kind === "green" ? "Ready for departure" : kind === "failed" ? "Stopped" : "Departing";
-        const right = kind === "draft" ? `review until ${upcoming?.readyBy ?? ""}` : kind === "ready" ? `leaves ${upcoming?.at ?? ""}` : kind === "green" ? (upcoming && upcoming.since <= 120 && upcoming.dm > 1200 ? `late · due ${upcoming.at}, ${upcoming.since} min ago` : `on plan · ${upcoming?.at ?? ""}`) : kind === "failed" ? "checks failed" : `${e.finished}/${e.total} checks`;
+        const right = kind === "draft" ? `review till ${upcoming?.readyBy ?? ""}` : kind === "ready" ? "no checks yet" : kind === "green" ? (upcoming && upcoming.since <= 120 && upcoming.dm > 1200 ? `late · ${upcoming.since} min` : "on plan") : kind === "failed" ? "failed" : `${e.finished}/${e.total} checks`;
         rows.push(headRow(`rt-car-${tr.project}`, kind === "failed" ? "failed" : kind === "under" ? "running" : kind === "green" ? "done" : "next", `${pre}${upcoming?.at ?? ""} · ${word}`, right, car.url, kids.length > 0, null, kind === "green"));   // (ready for departure: a green border, not filled)
         board(tr.project);
       }
       deps.forEach((d, i) => {
         const first = i === 0 && !car && !leaving;
         // before the cut: when it is due; the cut is three hours before the departure
-        const right = first ? (d.dm > 180 ? `next · boarding closes ${d.cutAt}` : !tr.riders.length ? `nothing to board · leaves in ${d.in}` : 180 - d.dm > 10 ? `boarding not closed yet · leaves in ${d.in}` : `boarding closes now · leaves in ${d.in}`) : `in ${d.in}`;
+        const right = first ? (d.dm > 180 ? `closes ${d.cutAt}` : !tr.riders.length ? `no riders` : 180 - d.dm > 10 ? `not closed` : `closes now`) : `in ${d.in}`;
         rows.push(headRow(`rt-dep-${tr.project}-${d.at}`, first ? "next" : "later", `${pre}${d.at}`, right, url, (first && kids.length > 0) || (i === 0 && !!car && laterKids.length > 0)));
         if (first) board(tr.project);
         else if (i === 0 && car) board(tr.project + "-n", laterKids);
