@@ -3497,12 +3497,12 @@ export default class Bhote extends View {
     try { shut = shared("bhote.stashShut") === true; } catch (_e) { shut = false; }
     const PITCH = 50;   // a row (46) and the gap under it (4)
     const empty = this.stashIn.value().length === 0;
-    return v_flex().id("stash-dock").flex_none().bg(t.chrome)
+    return v_flex().id("stash-dock").flex_none().max_h("55%").bg(t.chrome)
       .on_mouse_up("left", (_e, cx) => { if (this.drag) this.dropStash(cx); })
       .child(this.sectionHead(t, "stash-head", "Stash", shut, this.guard((_e, cx) => { setShared("bhote.stashShut", !shut); if (shut) this.stashIn.focus(); cx.notify(); }), [this.countTag(t, list.length)]))
       .when(!shut, (el) => el
         // the field: flat, with its own placeholder (italic, muted) over it while it is empty
-        .child(div().px(10).pb(8)
+        .child(div().flex_none().px(10).pb(8)
           .child(div().relative().rounded(7).border(1).border_color(t.border).bg(t.background).px(10).py(6)
             .child(h_flex().gap(6).items_start()
               .child(v_flex().flex_1().min_w(0).min_h(24).justify_center().child(Textarea.new(this.stashIn).px(0).py(0).bg(t.background).text_size(12.5).text_color(t.foreground)))
@@ -3510,7 +3510,7 @@ export default class Bhote extends View {
               // dictate: the field has the focus, then superwhisper starts recording and types what it hears into it
               .child(this.ibtn(t, "stash-dictate", "mic", () => { this.stashIn.focus(); exec("open", ["superwhisper://record"]).catch(() => {}); }, { color: t.muted, hover: t.accent, w: 22 })))
             .when(empty, (e) => e.child(div().absolute().left(10).top(6).h(24).flex().items_center().text_size(12.5).text_color(t.dim).opacity(0.6).child(div().italic().font_family("Helvetica Neue").child("Stash: write, or dictate with superwhisper"))))))   // (the app font may have no italic: a system font that has one)
-        .when(list.length > 0, (e) => e.child(v_flex().id("stash-list").max_h(PITCH * 6).overflow_y_scrollbar().pt(6).pb(4)
+        .when(list.length > 0, (e) => e.child(v_flex().id("stash-list").min_h(0).overflow_y_scrollbar().pt(6).pb(4)
           .children(list.map((x, i) => {
             const d = this.drag;
             const moving = d && d.id === x.id;
