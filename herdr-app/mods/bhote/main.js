@@ -3997,8 +3997,8 @@ export default class Bhote extends View {
               const lk = (this.trainLandKept ??= {});
               if (!lk[mp.number] && mp.mergeCommit?.oid && Date.now() / 1000 - secOf(mp.mergedAt) < 6 * 3600) {
                 try {
-                  const sts = JSON.parse((await cachedGh(["api", `repos/${slug}/commits/${mp.mergeCommit.oid}/status`, "--jq", "[.statuses[]|{s:.state,t:.updated_at}]"])).stdout);
-                  if (sts.length && sts.every((x) => x.s === "success")) { const end = Math.max(...sts.map((x) => secOf(x.t))); lk[mp.number] = { landed: end, min: Math.max(0, Math.round((end - secOf(mp.mergedAt)) / 60)) }; }
+                  const sts = JSON.parse((await cachedGh(["api", `repos/${slug}/commits/${mp.mergeCommit.oid}/status`, "--jq", "[.statuses[]|{n:.context,s:.state,t:.updated_at}]"])).stdout);
+                  if (sts.length && sts.every((x) => x.s === "success") && ["deploy-frontend", "deploy-ecs-backend"].every((j) => sts.some((x) => x.n.endsWith(j)))) {   // arrived only when the frontend AND the backend deploy have run through const end = Math.max(...sts.map((x) => secOf(x.t))); lk[mp.number] = { landed: end, min: Math.max(0, Math.round((end - secOf(mp.mergedAt)) / 60)) }; }
                 } catch (_e) { /* not known yet: the next look asks again */ }
               }
               arrived.push({ number: mp.number, url: mp.url, at: secOf(mp.mergedAt), branch: mp.headRefName, riders: keep[mp.number] ?? [], landed: lk[mp.number]?.landed ?? 0, min: lk[mp.number]?.min ?? null, hot });
