@@ -4032,12 +4032,12 @@ export default class Bhote extends View {
         .when(hasKids, (e) => e.child(div().absolute().left(3.25).top(17).w(1.5).h(9).bg(t.border))))
       .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(kind === "later" || kind === "done" ? t.muted : t.foreground).child(text))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(right));
-    const kidRow = (id, r, last, url, dim) => h_flex().id(id).gap(4).items_center().px(15).h(24).flex_none().cursor_pointer()
+    const kidRow = (id, r, last, url, dim, ind = 0, more = false) => h_flex().id(id).gap(4).items_center().px(15).h(24).flex_none().cursor_pointer()
       .hover((e) => e.bg(t.hover)).on_click(this.guard(() => { if (url) this.open(url); }))
-      .child(div().relative().ml(3).w(14).h(24).flex_none()
+      .child(div().relative().ml(3 + ind).w(14).h(24).flex_none()
         .child(div().absolute().left(3.25).top(0).w(1.5).h(last ? 12.75 : 24).bg(t.border))
         .child(div().absolute().left(3.25).top(12).w(10).h(1.5).bg(t.border)))
-      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(dim ? t.dim : t.muted).child(r.text))
+      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(more ? t.foreground : dim ? t.dim : t.muted).child(r.text))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(r.right ?? ""));
     for (const tr of list) {
       const proj = this.projects.find((q) => q.title === tr.project), car = tr.carrier, pre = many ? `${tr.project} · ` : "";
@@ -4048,26 +4048,33 @@ export default class Bhote extends View {
       const upcoming = all.find((d) => d !== leaving);
       const kids = tr.riders.slice(0, 8).map((r) => ({ text: `#${r.number} ${noPrefix(r.title)}`, right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
       if (tr.riders.length > 8) kids.push({ text: `and ${tr.riders.length - 8} more`, right: "", url: "" });
-      const board = (k, ks = kids) => ks.forEach((r, i) => rows.push(kidRow(`rt-${k}-${i}`, r, i === ks.length - 1, r.url)));
+      const board = (k, ks = kids, ind = 0) => ks.forEach((r, i) => rows.push(kidRow(`rt-${k}-${i}`, r, i === ks.length - 1, r.url, false, ind)));
       const laterKids = (tr.later ?? []).slice(0, 8).map((r) => ({ text: `#${r.number} ${noPrefix(r.title)}`, right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
       if ((tr.later ?? []).length > 8) laterKids.push({ text: `and ${tr.later.length - 8} more`, right: "", url: "" });
       const url = tr.slug ? `https://github.com/${tr.slug}/compare/main...develop` : "";
       // the last trip: what was part of that release (dimmer than what is to come, with a check)
+      // a carrier that is through and green only waits for its merge: it hangs under the last train with an elbow (and its riders one step further in)
+      const hang = !!car && kind === "green" && !!tr.last;
       if (tr.last) {
         const lastShut = lastIsShut;
         const lk = tr.last.riders.slice(0, 8).map((r) => ({ text: `#${r.number} ${noPrefix(r.title)}`, right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
         if (tr.last.riders.length > 8) lk.push({ text: `and ${tr.last.riders.length - 8} more`, right: "", url: "" });
         const d = new Date(tr.last.at * 1000), hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-        rows.push(headRow(`rt-last-${tr.project}`, "done", `${pre}Last train · ${hm}`, `${tr.last.riders.length} PR${tr.last.riders.length === 1 ? "" : "s"} · ${ago(tr.last.at)}`, tr.last.url, lk.length > 0 && !lastShut, (cx) => { try { setShared("bhote.trainLastShut", !lastShut); } catch (_e) { /* not kept */ } cx.notify(); }, lastShut));
-        if (!lastShut) lk.forEach((r, i) => rows.push(kidRow(`rt-lk-${tr.project}-${i}`, r, i === lk.length - 1, r.url, true)));
+        rows.push(headRow(`rt-last-${tr.project}`, "done", `${pre}Last train · ${hm}`, `${tr.last.riders.length} PR${tr.last.riders.length === 1 ? "" : "s"} · ${ago(tr.last.at)}`, tr.last.url, (lk.length > 0 && !lastShut) || hang, (cx) => { try { setShared("bhote.trainLastShut", !lastShut); } catch (_e) { /* not kept */ } cx.notify(); }, lastShut));
+        if (!lastShut) lk.forEach((r, i) => rows.push(kidRow(`rt-lk-${tr.project}-${i}`, r, !hang && i === lk.length - 1, r.url, true)));
       }
       if (leaving) { rows.push(headRow(`rt-leave-${tr.project}`, "running", `${pre}Departing · ${leaving.at}`, `${leaving.since} min ago`, url, kids.length > 0)); board(tr.project + "-l"); }
       if (car) {
         const e = this.checkEstimate(car.checks);
         const word = kind === "draft" ? "Cut" : kind === "ready" ? "Ready" : kind === "green" ? "Green" : "Under way";
         const right = kind === "draft" ? `draft · ready by ${upcoming?.readyBy ?? ""}` : kind === "ready" ? `leaves ${upcoming?.at ?? ""}` : kind === "green" ? "checks green · waiting for merge" : kind === "failed" ? "failed" : `${e.finished}/${e.total} checks`;
+        if (hang) {
+          rows.push(kidRow(`rt-car-${tr.project}`, { text: `${word} · #${car.number}`, right }, true, car.url, false, 0, true));
+          board(tr.project, kids, 14);
+        } else {
         rows.push(headRow(`rt-car-${tr.project}`, kind === "failed" ? "failed" : kind === "under" ? "running" : kind === "green" ? "done" : "next", `${pre}${word} · #${car.number}`, right, car.url, kids.length > 0));
         board(tr.project);
+        }
       }
       deps.forEach((d, i) => {
         const first = i === 0 && !car && !leaving;
