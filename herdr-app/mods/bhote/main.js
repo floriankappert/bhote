@@ -4095,41 +4095,47 @@ export default class Bhote extends View {
         const lastHm = tr.last ? (lastSlot?.at ?? (() => { const x = new Date(tr.last.at * 1000); return `${String(x.getHours()).padStart(2, "0")}:${String(x.getMinutes()).padStart(2, "0")}`; })()) : "";
         const slots = all.filter((d) => (cd && d === cd) || d === leaving || !(d.since < d.dm)).sort((a, b) => (((cd && b === cd) || b === leaving) - ((cd && a === cd) || a === leaving)) || a.dm - b.dm);
         const col = (w2, el) => div().w(w2).flex_none().child(el);
-        const lastKids = !tr.last ? [] : tr.last.riders.slice(0, 8).map((r) => ({ text: `#${r.number} ${noPrefix(r.title)}`, right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
-        if (tr.last && tr.last.riders.length > 8) lastKids.push({ text: `and ${tr.last.riders.length - 8} more`, right: "", url: "" });
-        const tiles = (at, dim) => at.split("").map((ch) => ch === ":" ? div().w(5).flex_none().flex().justify_center().text_size(11).font_family(mono).text_color(YEL).child(":")
+        const tiles = (at) => at.split("").map((ch) => ch === ":" ? div().w(5).flex_none().flex().justify_center().text_size(11).font_family(mono).text_color(YEL).child(":")
           : div().w(10).h(17).flex_none().flex().items_center().justify_center().rounded(2).bg("#14171c").border(1).border_color("#232831").text_size(11).font_family(mono).text_color(YEL).child(ch));
-        const line = (id, at, flight, closes, dot, label, color, op, open, onDot) => {
+        // the passengers of a flight (its pull requests), shown under its row when the toggle on the right is open
+        const paxOf = (list) => { const x = list.slice(0, 8).map((r) => ({ text: `#${r.number} ${noPrefix(r.title)}`, right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
+          if (list.length > 8) x.push({ text: `and ${list.length - 8} more`, right: "", url: "" }); return x; };
+        let opened = {};
+        try { opened = shared("bhote.planeOpen") ?? {}; } catch (_e) { opened = {}; }
+        const line = (id, at, flight, closes, dot, label, color, op, open, list) => {
           // what runs or does not fit blinks: a departing flight, a stopped one, a late one, boarding that did not close
           const blink = /^(DEPARTING|STOPPED|LATE|NOT CLOSED)/.test(label);
-          return h_flex().id(id).px(10).h(28).gap(6).items_center().cursor_pointer()
-          .border_b(1).border_color("#151922").hover((e) => e.bg("#0c1017")).on_click(this.guard(() => { if (open) this.open(open); }))
-          .child(col(66, h_flex().gap(1).items_center().children(tiles(at))))
-          .child(col(52, div().text_size(10.5).font_family(mono).text_color(t.foreground).opacity(op ?? 1).child(flight)))
-          .child(col(40, div().text_size(10.5).font_family(mono).text_color(t.muted).opacity(op ?? 1).child(closes)))
-          .child(h_flex().flex_1().min_w(0).gap(5).items_center().opacity(op ?? 1)
-            .child(blink ? div().w(9).flex_none().text_size(10).text_color(color).frames(["●", "●", "●", "○"], 450)
-              : div().w(8).h(8).rounded(4).flex_none().bg(dot ? "#05070a" : color).when(!!dot, (e) => e.border(2).border_color(color))
-                .when(!!onDot, (e) => e.id(`${id}-dot`).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => { cx.stop_propagation(); onDot(cx); })))
-            .child(div().flex_1().min_w(0).truncate().text_size(9.5).font_family(mono).font_semibold().text_color(color).child(label)));
+          const key = `${tr.project}-${id}`, isOpen = opened[key] === true, has = list.length > 0;
+          const rowEl = h_flex().id(id).px(10).h(28).gap(6).items_center().cursor_pointer()
+            .border_b(1).border_color("#151922").hover((e) => e.bg("#0c1017")).on_click(this.guard(() => { if (open) this.open(open); }))
+            .child(col(66, h_flex().gap(1).items_center().children(tiles(at))))
+            .child(col(52, div().text_size(10.5).font_family(mono).text_color(t.foreground).opacity(op ?? 1).child(flight)))
+            .child(col(40, div().text_size(10.5).font_family(mono).text_color(t.muted).opacity(op ?? 1).child(closes)))
+            .child(h_flex().flex_1().min_w(0).gap(5).items_center().opacity(op ?? 1)
+              .child(blink ? div().w(9).flex_none().text_size(10).text_color(color).frames(["●", "●", "●", "○"], 450)
+                : div().w(8).h(8).rounded(4).flex_none().bg(dot ? "#05070a" : color).when(!!dot, (e) => e.border(2).border_color(color)))
+              .child(div().flex_1().min_w(0).truncate().text_size(9.5).font_family(mono).font_semibold().text_color(color).child(label)))
+            .child(has ? div().id(`${id}-tg`).w(18).h(22).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.muted).cursor_pointer()
+                .hover((e) => e.bg("#151922").text_color(t.foreground))
+                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                .on_click((_e, cx) => { cx.stop_propagation(); try { setShared("bhote.planeOpen", { ...opened, [key]: !isOpen }); } catch (_e2) { /* not kept */ } cx.notify(); })
+                .child(svg(isOpen ? "mods/bhote/chevron-up.svg" : "mods/bhote/chevron-down.svg").size(12))
+              : div().w(18).flex_none());
+          if (!has || !isOpen) return rowEl;
+          return v_flex().flex_none().child(rowEl).children(paxOf(list).map((r, i) => h_flex().id(`${id}-p${i}`).px(10).pl(28).h(20).gap(6).items_center().bg("#080b10").cursor_pointer()
+            .hover((e) => e.bg("#0c1017")).on_click(this.guard(() => { if (r.url) this.open(r.url); }))
+            .child(div().flex_none().text_size(9.5).font_family(mono).text_color(t.dim).child("└"))
+            .child(div().flex_1().min_w(0).truncate().text_size(9.5).font_family(mono).text_color(t.muted).child(r.text))
+            .child(div().flex_none().text_size(9).font_family(mono).text_color(t.dim).child(r.right ?? ""))));
         };
+        const paxFor = (d) => (cd && d === cd) || (d === leaving && !car) ? tr.riders : d === openSlot ? (car ? (tr.later ?? []) : tr.riders) : [];
         const boardEl = v_flex().id(`rt-board-${tr.project}`).flex_none().mx(10).my(4).rounded(8).bg("#05070a").border(1).border_color(t.border).overflow_hidden()
-          .when(!!tr.last, (e) => e.child(line(`rt-lastrow-${tr.project}`, lastHm, `PR-${tr.last.number}`, lastSlot?.cutAt ?? "—", false, "DEPARTED", GRN, 0.85, tr.last.url,
-            (cx) => { try { setShared("bhote.trainLastShut", !lastShut); } catch (_e) { /* not kept */ } cx.notify(); })))
+          .when(!!tr.last, (e) => e.child(line(`rt-lastrow-${tr.project}`, lastHm, `PR-${tr.last.number}`, lastSlot?.cutAt ?? "—", false, "DEPARTED", GRN, 0.85, tr.last.url, tr.last.riders)))
           .children(slots.map((d) => {
             const [label, color, op] = status(d), mine = cd && d === cd;
-            return line(`rt-slot-${tr.project}-${d.at}`, d.at, mine && car ? `PR-${car.number}` : "—", d.cutAt, label === "READY TO DEPART", label, color, op, mine && car ? car.url : url);
+            return line(`rt-slot-${tr.project}-${d.at}`, d.at, mine && car ? `PR-${car.number}` : "—", d.cutAt, label === "READY TO DEPART", label, color, op, mine && car ? car.url : url, paxFor(d));
           }));
         rows.push(boardEl);
-        if (tr.last && !lastShut && lastKids.length) {
-          rows.push(div().flex_none().px(15).pt(2).pb(1).text_size(10.5).text_color(t.dim).child(`${tr.last.riders.length} passenger${tr.last.riders.length === 1 ? "" : "s"} · PR-${tr.last.number} (last flight)`));
-          lastKids.forEach((r, i) => rows.push(kidRow(`rt-lkb-${tr.project}-${i}`, r, i === lastKids.length - 1, r.url, true)));
-        }
-        const crew = car ? kids : tr.riders.length && upcoming ? kids : [];
-        if (crew.length) {
-          rows.push(div().flex_none().px(15).pt(2).pb(1).text_size(10.5).text_color(t.dim).child(`${tr.riders.length} passenger${tr.riders.length === 1 ? "" : "s"}${car ? ` · PR-${car.number}` : ""}`));
-          board(tr.project, crew);
-        }
         continue;
       }
       if (leaving) { rows.push(headRow(`rt-leave-${tr.project}`, "running", `${pre}Departing · ${leaving.at}`, `${leaving.since} min ago`, url, kids.length > 0)); board(tr.project + "-l"); }
