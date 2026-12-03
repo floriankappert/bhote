@@ -3510,7 +3510,7 @@ export default class Bhote extends View {
               // dictate: the field has the focus, then superwhisper starts recording and types what it hears into it
               .child(this.ibtn(t, "stash-dictate", "mic", () => { this.stashIn.focus(); exec("open", ["superwhisper://record"]).catch(() => {}); }, { color: t.muted, hover: t.accent, w: 22 })))
             .when(empty, (e) => e.child(div().absolute().left(10).top(6).h(24).flex().items_center().text_size(12.5).text_color(t.dim).opacity(0.6).child(div().italic().font_family("Helvetica Neue").child("Stash: write, or dictate with superwhisper"))))))   // (the app font may have no italic: a system font that has one)
-        .when(list.length > 0, (e) => e.child(v_flex().id("stash-list").flex_none().max_h(PITCH * 6).overflow_y_scrollbar().pt(6).pb(4)
+        .when(list.length > 0, (e) => e.child(v_flex().id("stash-list").flex_none().max_h(PITCH * 6).when(list.length >= 3, (q) => q.h(PITCH * 6)).overflow_y_scrollbar().pt(6).pb(4)
           .children(list.map((x, i) => {
             const d = this.drag;
             const moving = d && d.id === x.id;
