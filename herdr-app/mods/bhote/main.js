@@ -4102,6 +4102,9 @@ export default class Bhote extends View {
         const lastSlot = tr.last ? all.filter((d) => d.since < d.dm && Date.now() - d.since * 60000 <= tr.last.at * 1000 + 600000).sort((a, b) => a.since - b.since)[0] : null;
         const lastHm = tr.last ? (lastSlot?.at ?? (() => { const x = new Date(tr.last.at * 1000); return `${String(x.getHours()).padStart(2, "0")}:${String(x.getMinutes()).padStart(2, "0")}`; })()) : "";
         const slots = all.filter((d) => (cd && d === cd) || d === leaving || !(d.since < d.dm)).sort((a, b) => (((cd && b === cd) || b === leaving) - ((cd && a === cd) || a === leaving)) || a.dm - b.dm);
+        // split-flap letters: every character on its own tile (a test for all main rows)
+        const flap = (txt, color, w2, h2, fs) => h_flex().gap(1).items_center().overflow_hidden().children(String(txt).toUpperCase().split("").map((ch) => ch === " " ? div().w(3).flex_none()
+          : div().w(w2).h(h2).flex_none().flex().items_center().justify_center().rounded(2).bg("#14171c").border(1).border_color("#232831").text_size(fs).font_family(mono).font_semibold().text_color(color).child(ch)));
         const col = (w2, el) => div().w(w2).flex_none().child(el);
         const tiles = (at) => at.split("").map((ch) => ch === ":" ? div().w(5).flex_none().flex().justify_center().text_size(11).font_family(mono).text_color(YEL).child(":")
           : div().w(10).h(17).flex_none().flex().items_center().justify_center().rounded(2).bg("#14171c").border(1).border_color("#232831").text_size(11).font_family(mono).text_color(YEL).child(ch));
@@ -4117,12 +4120,12 @@ export default class Bhote extends View {
           const rowEl = h_flex().id(id).px(10).h(28).gap(6).items_center().cursor_pointer()
             .border_b(1).border_color("#151922").hover((e) => e.bg("#0c1017")).on_click(this.guard(() => { if (open) this.open(open); }))
             .child(col(66, h_flex().gap(1).items_center().children(tiles(at))))
-            .child(col(52, div().text_size(10.5).font_family(mono).text_color(t.foreground).opacity(op ?? 1).child(flight)))
-            .child(col(40, div().text_size(10.5).font_family(mono).text_color(t.muted).opacity(op ?? 1).child(closes)))
+            .child(col(58, div().opacity(op ?? 1).child(flap(flight, t.foreground, 7, 15, 9))))
+            .child(col(44, div().opacity(op ?? 1).child(flap(closes, t.muted, 6, 14, 8))))
             .child(h_flex().flex_1().min_w(0).gap(5).items_center().opacity(op ?? 1)
               .child(blink ? div().w(9).flex_none().text_size(10).text_color(color).frames(["●", "●", "●", "○"], 450)
                 : div().w(8).h(8).rounded(4).flex_none().bg(dot ? "#05070a" : color).when(!!dot, (e) => e.border(2).border_color(color)))
-              .child(div().flex_1().min_w(0).truncate().text_size(9.5).font_family(mono).font_semibold().text_color(color).child(label)))
+              .child(div().flex_1().min_w(0).overflow_hidden().child(flap(label, color, 6, 14, 8))))
             .child(has ? div().id(`${id}-tg`).w(18).h(22).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.muted).cursor_pointer()
                 .hover((e) => e.bg("#151922").text_color(t.foreground))
                 .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
