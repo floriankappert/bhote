@@ -4154,10 +4154,13 @@ export default class Bhote extends View {
         rows.push(h_flex().id(`rt-bh-${tr.project}`).flex_none().px(12).pt(4).pb(2).gap(8).items_center()
           .child(div().w(24).h(24).flex_none().flex().items_center().justify_center().rounded(5).bg(YEL).border(1).border_color("#111").child(svg(view === "arrivals" ? "mods/bhote/plane-land.svg" : "mods/bhote/plane.svg").size(16).text_color("#111")))
           .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(view === "arrivals" ? "Arrivals" : "Departures"))
-          .child(div().id(`rt-tab-${tr.project}`).flex_none().px(9).h(22).flex().items_center().rounded(11).border(1).border_color(t.border).text_size(11).text_color(t.muted).cursor_pointer()
-            .hover((e) => e.bg(t.hover).text_color(t.foreground))
+          // the other sign, in grey: a click switches to it (it becomes the yellow one)
+          .child(h_flex().id(`rt-tab-${tr.project}`).flex_none().gap(6).items_center().px(4).h(26).rounded(6).cursor_pointer()
+            .hover((e) => e.bg(t.hover))
             .on_click(this.guard((_e, cx) => { try { setShared("bhote.planeView", view === "arrivals" ? "departures" : "arrivals"); } catch (_e2) { /* not kept */ } cx.notify(); }))
-            .child(`${other} ›`)));
+            .child(div().w(20).h(20).flex_none().flex().items_center().justify_center().rounded(4).bg(t.raised ?? "#2a2d33").border(1).border_color(t.border)
+              .child(svg(view === "arrivals" ? "mods/bhote/plane.svg" : "mods/bhote/plane-land.svg").size(13).text_color(t.dim)))
+            .child(div().text_size(12).font_semibold().text_color(t.dim).child(other))));
         rows.push(view === "arrivals" ? arrEl : depEl);
         if (view === "arrivals") continue;
         continue;
