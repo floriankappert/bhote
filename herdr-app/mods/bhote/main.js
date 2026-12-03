@@ -4059,8 +4059,10 @@ export default class Bhote extends View {
       const laterKids = (tr.later ?? []).slice(0, 8).map((r) => ({ text: `#${r.number} ${noPrefix(r.title)}`, right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
       if ((tr.later ?? []).length > 8) laterKids.push({ text: `and ${tr.later.length - 8} more`, right: "", url: "" });
       const url = tr.slug ? `https://github.com/${tr.slug}/compare/main...develop` : "";
+      let boardOn = true;
+      try { boardOn = shared("bhote.planeBoard") !== false; } catch (_e) { boardOn = true; }
       // the last trip: what was part of that release (dimmer than what is to come, with a check)
-      if (tr.last) {
+      if (tr.last && !(boardOn && all.length)) {
         const lastShut = lastIsShut;
         const lk = tr.last.riders.slice(0, 8).map((r) => ({ text: `#${r.number} ${noPrefix(r.title)}`, right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
         if (tr.last.riders.length > 8) lk.push({ text: `and ${tr.last.riders.length - 8} more`, right: "", url: "" });
@@ -4068,9 +4070,7 @@ export default class Bhote extends View {
         rows.push(headRow(`rt-last-${tr.project}`, "done", `${pre}Last flight · ${hm}`, `${tr.last.riders.length} PR${tr.last.riders.length === 1 ? "" : "s"} · ${ago(tr.last.at)}`, tr.last.url, lk.length > 0 && !lastShut, (cx) => { try { setShared("bhote.trainLastShut", !lastShut); } catch (_e) { /* not kept */ } cx.notify(); }, false));   // (the last train is a filled green dot, folded or not)
         if (!lastShut) lk.forEach((r, i) => rows.push(kidRow(`rt-lk-${tr.project}-${i}`, r, i === lk.length - 1, r.url, true)));
       }
-      // The departure board (test; shared "bhote.planeBoard" = false brings the list back): every departure of the day with its flight number, when boarding closes, and its status
-      let boardOn = true;
-      try { boardOn = shared("bhote.planeBoard") !== false; } catch (_e) { boardOn = true; }
+      // The departure board (test; shared "bhote.planeBoard" = false brings the list back): the last flight, then the departures to come, each with the pull request id of its carrier
       if (boardOn && all.length) {
         const mono = settings()?.font_family ?? "Menlo", YEL = "#f5c518", AMB = "#fbbf24", PUR = t.ansi5 ?? "#a78bfa", BLU = t.ansi4 ?? "#60a5fa", GRN = t.ansi2 ?? t.done;
         const status = (d) => {
@@ -4086,30 +4086,40 @@ export default class Bhote extends View {
           }
           return d.dm > 180 ? ["BOARDING OPEN", t.dim, null] : !tr.riders.length ? ["NO PASSENGERS", t.dim, null] : ["BOARDING CLOSING", PUR, 0.8];
         };
-        const slots = [...all].sort((a, b) => a.at.localeCompare(b.at));
+        // the last flight is the first row (its pull request id, the slot it left from); then the departures still to come, the one with a carrier or under way first
+        const lastShut = lastIsShut;
+        const lastSlot = tr.last ? all.filter((d) => d.since < d.dm && Date.now() - d.since * 60000 <= tr.last.at * 1000 + 600000).sort((a, b) => a.since - b.since)[0] : null;
+        const lastHm = tr.last ? (lastSlot?.at ?? (() => { const x = new Date(tr.last.at * 1000); return `${String(x.getHours()).padStart(2, "0")}:${String(x.getMinutes()).padStart(2, "0")}`; })()) : "";
+        const slots = all.filter((d) => (cd && d === cd) || d === leaving || !(d.since < d.dm)).sort((a, b) => (((cd && b === cd) || b === leaving) - ((cd && a === cd) || a === leaving)) || a.dm - b.dm);
         const col = (w2, el) => div().w(w2).flex_none().child(el);
-        const th = (txt) => div().text_size(9).font_family(mono).text_color(t.dim).child(txt);
+        const lastKids = !tr.last ? [] : tr.last.riders.slice(0, 8).map((r) => ({ text: `#${r.number} ${noPrefix(r.title)}`, right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
+        if (tr.last && tr.last.riders.length > 8) lastKids.push({ text: `and ${tr.last.riders.length - 8} more`, right: "", url: "" });
+        const tiles = (at, dim) => at.split("").map((ch) => ch === ":" ? div().w(5).flex_none().flex().justify_center().text_size(11).font_family(mono).text_color(YEL).child(":")
+          : div().w(10).h(17).flex_none().flex().items_center().justify_center().rounded(2).bg("#14171c").border(1).border_color("#232831").text_size(11).font_family(mono).text_color(YEL).child(ch));
+        const line = (id, at, flight, closes, dot, label, color, op, open, onDot) => h_flex().id(id).px(10).h(28).gap(6).items_center().cursor_pointer()
+          .border_b(1).border_color("#151922").hover((e) => e.bg("#0c1017")).on_click(this.guard(() => { if (open) this.open(open); }))
+          .child(col(66, h_flex().gap(1).items_center().children(tiles(at))))
+          .child(col(52, div().text_size(10.5).font_family(mono).text_color(t.foreground).opacity(op ?? 1).child(flight)))
+          .child(col(40, div().text_size(10.5).font_family(mono).text_color(t.muted).opacity(op ?? 1).child(closes)))
+          .child(h_flex().flex_1().min_w(0).gap(5).items_center().opacity(op ?? 1)
+            .child(div().w(8).h(8).rounded(4).flex_none().bg(dot ? "#05070a" : color).when(!!dot, (e) => e.border(2).border_color(color))
+              .when(!!onDot, (e) => e.id(`${id}-dot`).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => { cx.stop_propagation(); onDot(cx); })))
+            .child(div().flex_1().min_w(0).truncate().text_size(9.5).font_family(mono).font_semibold().text_color(color).child(label)));
         const boardEl = v_flex().id(`rt-board-${tr.project}`).flex_none().mx(10).my(4).rounded(8).bg("#05070a").border(1).border_color(t.border).overflow_hidden()
-          .child(h_flex().px(10).h(22).gap(6).items_center().border_b(1).border_color(YEL)
-            .child(col(66, th("TIME"))).child(col(52, th("FLIGHT"))).child(col(40, th("CLOSES"))).child(div().flex_1().min_w(0).child(th("STATUS"))))
-          .children(slots.map((d, i) => {
+          .when(!!tr.last, (e) => e.child(line(`rt-lastrow-${tr.project}`, lastHm, `PR-${tr.last.number}`, lastSlot?.cutAt ?? "—", false, "DEPARTED", GRN, 0.85, tr.last.url,
+            (cx) => { try { setShared("bhote.trainLastShut", !lastShut); } catch (_e) { /* not kept */ } cx.notify(); })))
+          .children(slots.map((d) => {
             const [label, color, op] = status(d), mine = cd && d === cd;
-            const dig = d.at.split("").map((ch, k) => ch === ":" ? div().w(5).flex_none().flex().justify_center().text_size(11).font_family(mono).text_color(YEL).child(":")
-              : div().w(10).h(17).flex_none().flex().items_center().justify_center().rounded(2).bg("#14171c").border(1).border_color("#232831").text_size(11).font_family(mono).text_color(YEL).child(ch));
-            return h_flex().id(`rt-slot-${tr.project}-${d.at}`).px(10).h(28).gap(6).items_center().cursor_pointer().opacity(op ?? 1)
-              .when(i < slots.length - 1, (e) => e.border_b(1).border_color("#151922")).hover((e) => e.bg("#0c1017"))
-              .on_click(this.guard(() => { const u = mine && car ? car.url : url; if (u) this.open(u); }))
-              .child(col(66, h_flex().gap(1).items_center().children(dig)))
-              .child(col(52, div().text_size(10.5).font_family(mono).text_color(t.foreground).child("RP-" + d.at.replace(":", ""))))
-              .child(col(40, div().text_size(10.5).font_family(mono).text_color(t.muted).child(d.cutAt)))
-              .child(h_flex().flex_1().min_w(0).gap(5).items_center()
-                .child(div().w(8).h(8).rounded(4).flex_none().bg(color).when(label === "READY TO DEPART", (e) => e.bg("#05070a").border(2).border_color(color)))
-                .child(div().flex_1().min_w(0).truncate().text_size(9.5).font_family(mono).font_semibold().text_color(color).child(label)));
+            return line(`rt-slot-${tr.project}-${d.at}`, d.at, mine && car ? `PR-${car.number}` : "—", d.cutAt, label === "READY TO DEPART", label, color, op, mine && car ? car.url : url);
           }));
         rows.push(boardEl);
+        if (tr.last && !lastShut && lastKids.length) {
+          rows.push(div().flex_none().px(15).pt(2).pb(1).text_size(10.5).text_color(t.dim).child(`${tr.last.riders.length} passenger${tr.last.riders.length === 1 ? "" : "s"} · PR-${tr.last.number} (last flight)`));
+          lastKids.forEach((r, i) => rows.push(kidRow(`rt-lkb-${tr.project}-${i}`, r, i === lastKids.length - 1, r.url, true)));
+        }
         const crew = car ? kids : tr.riders.length && upcoming ? kids : [];
         if (crew.length) {
-          rows.push(div().flex_none().px(15).pt(2).pb(1).text_size(10.5).text_color(t.dim).child(`${crew.length > 8 ? tr.riders.length : crew.length} passenger${tr.riders.length === 1 ? "" : "s"} · RP-${(upcoming?.at ?? "").replace(":", "")}`));
+          rows.push(div().flex_none().px(15).pt(2).pb(1).text_size(10.5).text_color(t.dim).child(`${tr.riders.length} passenger${tr.riders.length === 1 ? "" : "s"}${car ? ` · PR-${car.number}` : ""}`));
           board(tr.project, crew);
         }
         continue;
