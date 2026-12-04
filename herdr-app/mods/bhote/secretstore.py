@@ -7,7 +7,7 @@ The rule of this file: a secret value lives in exactly three places, the backend
 op:// reference that is resolved at use time), the memory of this process, and the environment of a command that `env run` starts. It is never printed
 (only masked: first 6 and last 3 characters and the length), never put into an argument of another program, never written into a cache or a log.
 """
-import argparse, fcntl, getpass, glob, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
+import argparse, base64, fcntl, getpass, glob, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
 
 HOME = os.path.expanduser("~")
 CFG = os.environ.get("BHOTE_CONFIG") or os.path.join(HOME, ".config", "bhote", "config")
@@ -49,6 +49,7 @@ def fp_of(v):
 def mask(v):
     """First 6 and last 3 characters and the length: sk-ant…gAA (108). A short value shows less (never more than a third of it)."""
     n = len(v)
+    v = v.replace("\r", "").replace("\n", " ")   # (a multi-line value shows on one line)
     a, b = (6, 3) if n >= 18 else (max(1, n // 6), max(1, n // 9))
     return f"{v[:a]}…{v[-b:]} ({n})"
 
@@ -114,7 +115,11 @@ def load_index():
 def which(x): return shutil.which(x)
 
 
+MULTI = "bhote-b64:"   # (the keychain takes the value from a line-based `security -i` script: a value with a line break is stored as base64 behind this mark)
+
+
 def b_keychain_set(name, value):
+    if "\n" in value or "\r" in value: value = MULTI + base64.b64encode(value.encode("utf-8", "surrogateescape")).decode()
     esc = value.replace("\\", "\\\\").replace('"', '\\"')
     r = run(["security", "-i"], f'add-generic-password -U -s {SERVICE} -a "{name}" -w "{esc}"\n'.encode())   # (stdin: the value never is an argument)
     if r.returncode != 0: raise Fail("the keychain refused the entry (security exit %d; no permission or no GUI session?)" % r.returncode)
@@ -123,7 +128,11 @@ def b_keychain_set(name, value):
 def b_keychain_get(name):
     r = run(["security", "find-generic-password", "-s", SERVICE, "-a", name, "-w"])
     if r.returncode != 0: return None
-    return r.stdout.decode("utf-8", "surrogateescape").rstrip("\n")
+    v = r.stdout.decode("utf-8", "surrogateescape").rstrip("\n")
+    if v.startswith(MULTI):
+        try: return base64.b64decode(v[len(MULTI):], validate=True).decode("utf-8", "surrogateescape")
+        except ValueError: return v
+    return v
 
 
 def b_keychain_del(name):
@@ -243,8 +252,9 @@ def store(name, value, source="manual", backend=None, ref=None):
     """Stores a value (or an op:// reference) and records it in the index; returns the index entry. Verified by reading it back."""
     check_name(name)
     if ref is None:
-        if not value or re.search(r"[\x00-\x08\x0a-\x1f\x7f]", value) or len(value) > 8192:
-            raise Fail("the value is empty, has a control character or a line break, or is longer than 8192 characters")
+        # (a line break is allowed: a PEM key has lines; a typed value cannot have one. Tab, LF and CR pass, every other control character does not)
+        if not value or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", value) or len(value) > 8192:
+            raise Fail("the value is empty, has a control character, or is longer than 8192 characters")
         b = pick_backend(backend)
         SET[b](name, value)
         back = GET[b](name)

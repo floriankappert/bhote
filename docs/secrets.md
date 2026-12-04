@@ -10,7 +10,7 @@ request. `bhote secret` keeps keys in a store, shows them only masked, and gives
 
 | Command | |
 |---|---|
-| `bhote secret set NAME` | Prompts with hidden input (needs a terminal). `--from-file F [--shred]` reads the value from a file (`--shred` overwrites and removes it), `--stdin` from the pipe, `--op op://vault/item/field` stores only a 1Password reference (resolved with `op read` at use time). |
+| `bhote secret set NAME` | Prompts with hidden input (needs a terminal). `--from-file F [--shred]` reads the value from a file (`--shred` overwrites and removes it), `--stdin` from the pipe, both also take a **multi-line value** such as a PEM key (trailing line breaks are cut; the Keychain keeps it as base64 behind `bhote-b64:`; `ls` shows it on one line), `--op op://vault/item/field` stores only a 1Password reference (resolved with `op read` at use time). |
 | `bhote secret get NAME` | Masked, with backend and fingerprint. `--reveal` prints the value (refused inside a Claude Code session, see below); `--clip` copies it to the clipboard and clears it after `SECRET_CLIP_SECONDS` (30). |
 | `bhote secret ls [--json]` | Names, backend, masked form, fingerprint (first 10 hex of sha256), created/updated, source. Never values. |
 | `bhote secret rm NAME` · `rename OLD NEW` | Rename keeps the environments pointing at it. |
