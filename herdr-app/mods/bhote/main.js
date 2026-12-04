@@ -4049,9 +4049,11 @@ export default class Bhote extends View {
                   const sts = JSON.parse((await cachedGh(["api", `repos/${slug}/commits/${mp.mergeCommit.oid}/status`, "--jq", "[.statuses[]|{n:.context,s:.state,t:.updated_at}]"])).stdout);
                   failed = (sts.find((x) => x.s === "failure" || x.s === "error")?.n ?? "").replace(/^ci\/circleci: /, "");
                   if (sts.length && sts.every((x) => x.s === "success") && DEPLOYS.some((d) => sts.some((x) => x.n.endsWith(d[1]))) && DEPLOYS.every((d) => !sts.some((x) => x.n.endsWith(d[0])) || sts.some((x) => x.n.endsWith(d[1])))) { const end = Math.max(...sts.map((x) => secOf(x.t))); lk[mp.number] = { landed: end, min: Math.max(0, Math.round((end - secOf(mp.mergedAt)) / 60)) }; }
+                  // nothing to deploy (a carrier of only sync merges changes no file: the pipeline has the path filter and nothing else): the pipeline is through, nothing will land
+                  else if (sts.length && sts.every((x) => x.s === "success") && !DEPLOYS.some((d) => sts.some((x) => x.n.endsWith(d[0]) || x.n.endsWith(d[1]))) && Date.now() / 1000 - secOf(mp.mergedAt) > 600) { const end = Math.max(...sts.map((x) => secOf(x.t))); lk[mp.number] = { landed: end, min: Math.max(0, Math.round((end - secOf(mp.mergedAt)) / 60)), none: true }; }
                 } catch (_e) { /* not known yet: the next look asks again */ }
               }
-              arrived.push({ number: mp.number, url: mp.url, at: secOf(mp.mergedAt), branch: mp.headRefName, riders: keep[mp.number] ?? [], landed: lk[mp.number]?.landed ?? 0, min: lk[mp.number]?.min ?? null, hot, failed });
+              arrived.push({ number: mp.number, url: mp.url, at: secOf(mp.mergedAt), branch: mp.headRefName, riders: keep[mp.number] ?? [], landed: lk[mp.number]?.landed ?? 0, min: lk[mp.number]?.min ?? null, none: !!lk[mp.number]?.none, hot, failed });
             }
             arrived.sort((a, b) => b.at - a.at);
             last = arrived[0] ?? null;
@@ -4213,7 +4215,7 @@ export default class Bhote extends View {
         };
         const paxFor = (d) => (cd && d === cd) || (d === leaving && !car) ? tr.riders : d === openSlot ? (car ? (tr.later ?? []) : tr.riders) : [];
         const depEl = v_flex().id(`rt-board-${tr.project}`).flex_none().mx(10).my(4).rounded(8).bg("#05070a").border(1).border_color(t.border).overflow_hidden()
-          .when(!!tr.last, (e) => e.child(line(`rt-lastrow-${tr.project}`, lastHm, `PR-${tr.last.number}`, tr.last.landed ? clock(tr.last.landed) : deployLive ? `+${hmin((Date.now() / 1000 - tr.last.at) / 60)}` : clock(tr.last.at), false, tr.last.min != null ? `ARRIVED (${tr.last.min} MIN)` : tr.last.failed ? "DEPLOY FAILED" : deployLive ? "DEPARTING" : "DEPARTED", tr.last.failed && tr.last.min == null ? t.blocked : tr.last.min != null || !deployLive ? GRN : AMB, tr.last.min != null || deployLive || tr.last.failed ? null : 0.85, tr.last.url, tr.last.riders, tr.last.hot)))
+          .when(!!tr.last, (e) => e.child(line(`rt-lastrow-${tr.project}`, lastHm, `PR-${tr.last.number}`, tr.last.landed ? clock(tr.last.landed) : deployLive ? `+${hmin((Date.now() / 1000 - tr.last.at) / 60)}` : clock(tr.last.at), false, tr.last.none ? "ARRIVED (NO DEPLOY)" : tr.last.min != null ? `ARRIVED (${tr.last.min} MIN)` : tr.last.failed ? "DEPLOY FAILED" : deployLive ? "DEPARTING" : "DEPARTED", tr.last.failed && tr.last.min == null ? t.blocked : tr.last.min != null || !deployLive ? GRN : AMB, tr.last.min != null || deployLive || tr.last.failed ? null : 0.85, tr.last.url, tr.last.riders, tr.last.hot)))
           .children((slotsRef = slots).map((d, si) => {
             const [label, color, op] = status(d), mine = cd && d === cd;
             return line(`rt-slot-${tr.project}-${d.at}`, d.at, mine && car ? `PR-${car.number}` : "—", note(d, label, si), label.startsWith("READY"), label, color, op, mine && car ? car.url : url, paxFor(d));
@@ -4223,7 +4225,7 @@ export default class Bhote extends View {
         const shortAgo = (sec) => { const m = Math.max(0, Math.floor((Date.now() / 1000 - sec) / 60)); return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
         const arrEl = v_flex().id(`rt-arrivals-${tr.project}`).flex_none().mx(10).my(4).rounded(8).bg("#05070a").border(1).border_color(t.border).overflow_hidden()
           .children((tr.arrived ?? []).slice(0, 4).map((a) => { const x = new Date(a.at * 1000), hmA = `${String(x.getHours()).padStart(2, "0")}:${String(x.getMinutes()).padStart(2, "0")}`;
-            return line(`rt-arr-${tr.project}-${a.number}`, hmA, `PR-${a.number}`, a.landed ? clock(a.landed) : shortAgo(a.at), false, a.min != null ? `ARRIVED (${a.riders.length ? "" : "EMPTY · "}${a.min} MIN)` : a.failed ? "DEPLOY FAILED" : a.riders.length ? "ARRIVED" : "ARRIVED (EMPTY)", a.failed && a.min == null ? t.blocked : a.riders.length ? GRN : t.muted, a.riders.length || a.failed ? null : 0.85, a.url, a.riders, a.hot); }))
+            return line(`rt-arr-${tr.project}-${a.number}`, hmA, `PR-${a.number}`, a.landed ? clock(a.landed) : shortAgo(a.at), false, a.none ? "ARRIVED (NO DEPLOY)" : a.min != null ? `ARRIVED (${a.riders.length ? "" : "EMPTY · "}${a.min} MIN)` : a.failed ? "DEPLOY FAILED" : a.riders.length ? "ARRIVED" : "ARRIVED (EMPTY)", a.failed && a.min == null ? t.blocked : a.riders.length ? GRN : t.muted, a.riders.length || a.failed ? null : 0.85, a.url, a.riders, a.hot); }))
           .when(!(tr.arrived ?? []).length, (e) => e.child(div().px(10).h(28).flex().items_center().text_size(9.5).font_family(mono).text_color(t.dim).child("NO ARRIVALS YET")));
         const other = view === "arrivals" ? "Departures" : "Arrivals";
         rows.push(h_flex().id(`rt-bh-${tr.project}`).flex_none().px(12).pt(4).pb(2).gap(8).items_center()
