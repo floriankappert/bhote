@@ -4177,7 +4177,7 @@ export default class Bhote extends View {
         const lastSlot = tr.last && !tr.last.hot ? all.filter((d) => d.since < d.dm && Date.now() - d.since * 60000 <= tr.last.at * 1000 + 600000).sort((a, b) => a.since - b.since)[0] : null;
         const lastHm = tr.last ? (lastSlot?.at ?? (() => { const x = new Date(tr.last.at * 1000); return `${String(x.getHours()).padStart(2, "0")}:${String(x.getMinutes()).padStart(2, "0")}`; })()) : "";
         let slotsRef = [];
-        const slots = all.filter((d) => (cd && d === cd) || (d === leaving && d !== lastSlot) || !(d.since < d.dm)).sort((a, b) => (((cd && b === cd) || b === leaving) - ((cd && a === cd) || a === leaving)) || a.dm - b.dm);
+        const slots = all.filter((d) => d !== lastSlot && ((cd && d === cd) || d === leaving || !(d.since < d.dm))).sort((a, b) => (((cd && b === cd) || b === leaving) - ((cd && a === cd) || a === leaving)) || a.dm - b.dm);
         const col = (w2, el) => div().w(w2).flex_none().child(el);
         const tiles = (at) => at.split("").map((ch) => ch === ":" ? div().w(5).flex_none().flex().justify_center().text_size(11).font_family(mono).text_color(YEL).child(":")
           : div().w(10).h(17).flex_none().flex().items_center().justify_center().rounded(2).bg("#14171c").border(1).border_color("#232831").text_size(11).font_family(mono).text_color(YEL).child(ch));
