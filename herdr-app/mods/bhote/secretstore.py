@@ -7,7 +7,7 @@ The rule of this file: a secret value lives in exactly three places, the backend
 op:// reference that is resolved at use time), the memory of this process, and the environment of a command that `env run` starts. It is never printed
 (only masked: first 6 and last 3 characters and the length), never put into an argument of another program, never written into a cache or a log.
 """
-import argparse, base64, fcntl, getpass, glob, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
+import argparse, base64, fcntl, getpass, glob, hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 
 HOME = os.path.expanduser("~")
 CFG = os.environ.get("BHOTE_CONFIG") or os.path.join(HOME, ".config", "bhote", "config")
@@ -467,7 +467,9 @@ def remote_capture(argv, machine, inp=None):
         with open(me, "rb") as f:
             w = subprocess.run(["hc", "file", "write", "--on", machine, home + "/.cache/bhote/secretstore.py"], stdin=f, capture_output=True, timeout=30)
         if w.returncode != 0: raise Fail(f"{machine}: could not copy the secret manager")
-        r = subprocess.run(["hc", "exec", "--on", machine, "python3 \"$HOME/.cache/bhote/secretstore.py\" " + " ".join(argv)], capture_output=True, timeout=60)
+        # inp: what goes to its stdin (hc exec -i), for push; the value never is an argument
+        r = subprocess.run(["hc", "exec", "--on", machine] + (["-i"] if inp is not None else []) + ["python3 \"$HOME/.cache/bhote/secretstore.py\" " + " ".join(shlex.quote(x) for x in argv)],
+                           input=inp, capture_output=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise Fail(f"{machine}: {e}")
     if r.returncode != 0: raise Fail(f"{machine}: {r.stderr.decode(errors='replace').strip()[:200] or 'failed'}")
@@ -514,6 +516,38 @@ def cmd_pull(a):
     if a.json: print(json.dumps({"pulled": res}))
     else:
         for r in res: print(f"{r['name']}: {r['state']}" + (f"  from {r['from']}" if r.get("from") else "") + (f"  {r['masked']}  fp {r['fp']}" if r.get("masked") else ""))
+    return 0 if all(r["state"] in ("stored", "same") for r in res) else 1
+
+
+def cmd_push(a):
+    """The other direction of pull, for a machine that cannot reach this one: sends secrets of this store to another machine. This file is copied there and
+    `set NAME --stdin` runs through `hc exec -i`: the value travels on stdin, never as an argument, in a log or in kharka. Run it in your own terminal (the keychain)."""
+    machines = [a.machine] if a.machine else machine_names()
+    if not machines: raise Fail("no other machine is connected (hc machine ls)")
+    if len(machines) > 1: raise Fail("several machines are connected: say which one with --machine M (" + ", ".join(machines) + ")")
+    m = machines[0]
+    res = []
+    for name in a.names:
+        check_name(name)
+        ent = load_index().get(name)
+        if not ent: res.append({"name": name, "state": "no such secret here"}); continue
+        if ent["backend"] == "op": res.append({"name": name, "state": "an op:// reference: it is not pushed (the other machine has its own 1Password)"}); continue
+        try:
+            v = read_value(name, ent)
+            if v is None: raise Fail("cannot be read here (the keychain: run it in your own terminal)")
+            if ent.get("fp") and fp_of(v) != ent["fp"]: raise Fail("does not match its own fingerprint: not sent")
+            theirs = {x["name"]: x for x in json.loads(remote_capture(["ls", "--json"], m)).get("secrets", [])}.get(name)
+            if theirs and theirs.get("fp") == fp_of(v): res.append({"name": name, "to": alias(m), "state": "same"}); continue
+            if theirs and not a.force: res.append({"name": name, "to": alias(m), "state": "differs there: --force replaces it"}); continue
+            remote_capture(["set", name, "--stdin", "--source", f"push:{machine_label()}"], m, inp=v.encode("utf-8", "surrogateescape"))
+            back = {x["name"]: x for x in json.loads(remote_capture(["ls", "--json"], m)).get("secrets", [])}.get(name)
+            if not back or back.get("fp") != fp_of(v): raise Fail("the value that arrived does not match its fingerprint")
+            res.append({"name": name, "to": alias(m), "state": "stored", "masked": back.get("masked"), "fp": back.get("fp")})
+        except (Fail, ValueError) as e:
+            res.append({"name": name, "to": alias(m), "state": f"failed: {e}"})
+    if a.json: print(json.dumps({"pushed": res}))
+    else:
+        for r in res: print(f"{r['name']}: {r['state']}" + (f"  to {r['to']}" if r.get("to") else "") + (f"  {r['masked']}  fp {r['fp']}" if r.get("masked") else ""))
     return 0 if all(r["state"] in ("stored", "same") for r in res) else 1
 
 
@@ -1181,6 +1215,7 @@ def main(argv):
     add("purge-context", cmd_purge, ("--dry-run", {"action": "store_true"}))
     add("machines", cmd_machines, ("--machine", {}))
     add("pull", cmd_pull, ("--machine", {}), ("--force", {"action": "store_true"}), pos=[("names", {"nargs": "+"})])
+    add("push", cmd_push, ("--machine", {}), ("--force", {"action": "store_true"}), pos=[("names", {"nargs": "+"})])
     add("export", cmd_export, pos=name)
     add("env", cmd_env)
     add("broker", cmd_broker, pos=[("action", {"nargs": "?"})])

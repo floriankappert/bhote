@@ -6,6 +6,7 @@ uses [semantic versioning](https://semver.org/). Each release's section is also 
 ## [Unreleased]
 
 ### Added
+- **`bhote secret push NAME --machine M [--force]`:** sends a secret of this machine's store to another machine (`hc exec -i`, value on stdin, verified by fingerprint, multi-line values intact), for a machine that cannot reach this one; the counterpart of `pull`.
 - **Multi-line secrets:** `bhote secret set NAME --from-file key.pem [--shred]` (or `--stdin`) now accepts a value with line breaks, such as a PEM key (before: "has a line break"); a typed value stays one line. The Keychain stores it as base64 behind `bhote-b64:` (its script is line based), the other backends as it is; `env run`, `pull` and `verify` hand it on unchanged.
 - **`bhote secret pull NAME`:** takes a secret from another machine into this machine's own store (over the `hc` machine connection, verified by fingerprint, never printed, nothing in kharka); `bhote secret export` is the internal other half and refuses agents and terminals.
 - **One environment pool for all machines:** `bhote env set/unset/rm` travel through kharka (`bhote.envs/NAME`), so Mac and Omarchy have the same environments (variable → secret name). Values and folder bindings stay per machine.
