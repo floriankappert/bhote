@@ -255,6 +255,12 @@ function noPrefix(title) {
   const t = s.replace(/^[A-Za-z][\w .,\/&-]{0,40}?(\([^)]*\))?:\s+(?=\S)/, "");
   return t || s;
 }
+// The passengers of a flight as rows: at most PAX_MAX pull requests ({ num: "#123", text, right: author, url }), then a line for the rest.
+function paxOf(slug, riders) {
+  const x = riders.slice(0, PAX_MAX).map((r) => ({ num: `#${r.number}`, text: noPrefix(r.title), right: r.author, url: `https://github.com/${slug}/pull/${r.number}` }));
+  if (riders.length > PAX_MAX) x.push({ num: "", text: `and ${riders.length - PAX_MAX} more`, right: "", url: "" });
+  return x;
+}
 // The cut model: develop stays open; PLANE_CUT minutes before a departure its head is cut into a draft pull request train/<cut time UTC>-1 into main, it is
 // reviewed, set to ready (at the latest PLANE_READY minutes before the departure), then CI runs once and it is merged.
 // Both come from the train's own setting (GET /api/admin/release-train: cut_hours, ready_hours), read now and then through the secret store (env imsread).
@@ -4145,156 +4151,162 @@ export default class Bhote extends View {
         .child(div().absolute().left(3.25).top(12).w(10).h(1.5).bg(t.border)))
       .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(more ? t.foreground : dim ? t.dim : t.muted).child(r.text))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(r.right ?? ""));
+    // the passengers of a flight (its pull requests, at most PAX_MAX and a line for the rest)
+    const kidsOf = (slug, riders) => paxOf(slug, riders).map((r) => ({ ...r, text: r.num ? `${r.num} ${r.text}` : r.text }));
+    let boardOn = true;
+    try { boardOn = shared("bhote.planeBoard") !== false; } catch (_e) { boardOn = true; }
     for (const tr of list) {
       const proj = this.projects.find((q) => q.title === tr.project), car = tr.carrier, pre = many ? `${tr.project} · ` : "";
       const all = trainDepartures(proj);
-      // a departure of the last ten minutes with riders on board and no carrier pull request yet: the train is leaving
-      const { leaving, kind, cd } = trainPhase(tr, all);
+      const phase = trainPhase(tr, all), { leaving, kind, cd } = phase;
+      const url = tr.slug ? `https://github.com/${tr.slug}/compare/main...develop` : "";
+      // the departure board (shared "bhote.planeBoard" = false brings the old list back)
+      if (boardOn && all.length) { rows.push(...this.planeBoard(t, tr, all, phase, url)); continue; }
       const deps = all.filter((d) => d !== leaving && d !== cd).slice(0, car ? 1 : 2);   // (the next and the one after: not all four; the carrier's own departure is its row)
       const upcoming = cd ?? all.find((d) => d !== leaving);
-      const kids = tr.riders.slice(0, 8).map((r) => ({ text: `#${r.number} ${noPrefix(r.title)}`, right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
-      if (tr.riders.length > 8) kids.push({ text: `and ${tr.riders.length - 8} more`, right: "", url: "" });
+      const kids = kidsOf(tr.slug, tr.riders), laterKids = kidsOf(tr.slug, tr.later ?? []);
       const board = (k, ks = kids, ind = 0) => ks.forEach((r, i) => rows.push(kidRow(`rt-${k}-${i}`, r, i === ks.length - 1, r.url, false, ind)));
-      const laterKids = (tr.later ?? []).slice(0, 8).map((r) => ({ text: `#${r.number} ${noPrefix(r.title)}`, right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
-      if ((tr.later ?? []).length > 8) laterKids.push({ text: `and ${tr.later.length - 8} more`, right: "", url: "" });
-      const url = tr.slug ? `https://github.com/${tr.slug}/compare/main...develop` : "";
-      let boardOn = true;
-      try { boardOn = shared("bhote.planeBoard") !== false; } catch (_e) { boardOn = true; }
-      // the last trip: what was part of that release (dimmer than what is to come, with a check)
-      if (tr.last && !(boardOn && all.length)) {
-        const lastShut = lastIsShut;
-        const lk = tr.last.riders.slice(0, 8).map((r) => ({ text: `#${r.number} ${noPrefix(r.title)}`, right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
-        if (tr.last.riders.length > 8) lk.push({ text: `and ${tr.last.riders.length - 8} more`, right: "", url: "" });
-        const d = new Date(tr.last.at * 1000), hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-        rows.push(headRow(`rt-last-${tr.project}`, "done", `${pre}Last flight · ${hm}`, `${tr.last.riders.length} PR${tr.last.riders.length === 1 ? "" : "s"} · ${ago(tr.last.at)}`, tr.last.url, lk.length > 0 && !lastShut, (cx) => { try { setShared("bhote.trainLastShut", !lastShut); } catch (_e) { /* not kept */ } cx.notify(); }, false));   // (the last train is a filled green dot, folded or not)
-        if (!lastShut) lk.forEach((r, i) => rows.push(kidRow(`rt-lk-${tr.project}-${i}`, r, i === lk.length - 1, r.url, true)));
-      }
-      // The departure board (test; shared "bhote.planeBoard" = false brings the list back): the last flight, then the departures to come, each with the pull request id of its carrier
-      if (boardOn && all.length) {
-        const mono = settings()?.font_family ?? "Menlo", YEL = "#f5c518", AMB = "#fbbf24", PUR = t.ansi5 ?? "#a78bfa", BLU = t.ansi4 ?? "#60a5fa", GRN = t.ansi2 ?? t.done;
-        // check-in goes to one flight only: the first whose boarding has not closed (a pull request merged now rides with it); the ones after it are not open yet
-        const openSlot = all.filter((d) => !(d.since < d.dm) && d !== cd && d !== leaving).sort((a, b) => a.dm - b.dm)[0];
-        const status = (d) => {
-          const mine = cd && d === cd, passed = d.since < 12 * 60 && d.since < d.dm;
-          if (mine) {
-            // the departure time is reached and the carrier is not merged yet: the servers are at it now (the merge, then the build and the deploy on main)
-            if (d.since < d.dm && d.since < 180 && kind !== "failed" && kind !== "under") return d.since < 10 ? ["DEPARTING", AMB, null] : [`LATE ${d.since} MIN`, AMB, null];
-            return kind === "draft" ? ["BOARDING CLOSED", PUR, null] : kind === "ready" ? ["DISPATCHING", BLU, null]
-              : kind === "green" ? (tr.riders.length ? ["READY TO DEPART", GRN, null] : ["CANCELLED (EMPTY)", t.muted, null])
-              : kind === "failed" ? ["STOPPED", t.blocked, null] : ["DISPATCHING · CI " + (() => { const e = this.checkEstimate(car.checks); return `${e.finished}/${e.total}`; })(), BLU, null];
-          }
-          if (leaving && d === leaving) return ["DEPARTING", AMB, null];
-          if (passed) {
-            const lastAt = tr.last ? tr.last.at * 1000 : 0, s = Date.now() - d.since * 60000;
-            return tr.last && lastAt >= s - 600000 && lastAt - s <= 3 * 3600000 ? ["DEPARTED", GRN, 0.7] : ["—", t.dim, 0.5];
-          }
-          if (d !== openSlot) return ["NOT OPEN YET", t.dim, 0.55];
-          return d.dm > PLANE_CUT ? ["BOARDING OPEN", GRN, null] : !tr.riders.length ? ["NO PASSENGERS", t.dim, null] : PLANE_CUT - d.dm > 10 ? ["CUT OVERDUE · SYNC?", t.blocked, null] : ["BOARDING CLOSING", PUR, 0.8];
-        };
-        // the small grey figure of a row depends on its status: boarding open = how long it stays open; after the cut = time to departure; departing/late = how long under way; arrived = landing time
-        const hmin = (m) => { m = Math.max(0, Math.round(m)); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}m`; };
-        const clock = (sec) => { const x = new Date(sec * 1000); return `${String(x.getHours()).padStart(2, "0")}:${String(x.getMinutes()).padStart(2, "0")}`; };
-        const note = (d, label, idx) => {
-          if (label === "BOARDING OPEN") return hmin(d.dm - PLANE_CUT);
-          if (label === "NOT OPEN YET") return idx > 0 ? (slotsRef[idx - 1]?.cutAt ?? "") : "";
-          if (label === "—") return "";
-          if (label.startsWith("CUT OVERDUE")) return `+${hmin(PLANE_CUT - d.dm)}`;
-          if (label === "BOARDING CLOSING") return "now";
-          if (d.since < d.dm && /^(DEPARTING|LATE)/.test(label)) return `+${hmin(d.since)}`;
-          return hmin(d.dm);
-        };
-        // the last flight is the first row (its pull request id, the slot it left from); then the departures still to come, the one with a carrier or under way first
-        const lastShut = lastIsShut;
-        // the last flight has merged but the servers still build and deploy it on main: it is still departing
-        const mainB = proj?.deployBranches?.[proj.deployBranches.length - 1] || "main";
-        const deployLive = !!tr.last && Date.now() / 1000 - tr.last.at < 3 * 3600 && tr.last.min == null && !tr.last.failed;   // merged, not landed yet (frontend and backend deploy still to come)
-        const lastSlot = tr.last && !tr.last.hot ? all.filter((d) => d.since < d.dm && Date.now() - d.since * 60000 <= tr.last.at * 1000 + 600000).sort((a, b) => a.since - b.since)[0] : null;
-        const lastHm = tr.last ? (lastSlot?.at ?? (() => { const x = new Date(tr.last.at * 1000); return `${String(x.getHours()).padStart(2, "0")}:${String(x.getMinutes()).padStart(2, "0")}`; })()) : "";
-        let slotsRef = [];
-        const slots = all.filter((d) => d !== lastSlot && ((cd && d === cd) || d === leaving || !(d.since < d.dm))).sort((a, b) => (((cd && b === cd) || b === leaving) - ((cd && a === cd) || a === leaving)) || a.dm - b.dm);
-        const col = (w2, el) => div().w(w2).flex_none().child(el);
-        const tiles = (at) => at.split("").map((ch) => ch === ":" ? div().w(5).flex_none().flex().justify_center().text_size(11).font_family(mono).text_color(YEL).child(":")
-          : div().w(10).h(17).flex_none().flex().items_center().justify_center().rounded(2).bg("#14171c").border(1).border_color("#232831").text_size(11).font_family(mono).text_color(YEL).child(ch));
-        // the passengers of a flight (its pull requests), shown under its row when the toggle on the right is open
-        const paxOf = (list) => { const x = list.slice(0, 8).map((r) => ({ num: `#${r.number}`, text: noPrefix(r.title), right: r.author, url: `https://github.com/${tr.slug}/pull/${r.number}` }));
-          if (list.length > 8) x.push({ num: "", text: `and ${list.length - 8} more`, right: "", url: "" }); return x; };
-        let opened = {};
-        try { opened = shared("bhote.planeOpen") ?? {}; } catch (_e) { opened = {}; }
-        const line = (id, at, flight, closes, dot, label, color, op, open, list, hot) => {
-          // what runs or does not fit blinks: a departing flight, a stopped one, a late one, boarding that did not close
-          const blink = /^(DEPARTING|STOPPED|LATE|CUT OVERDUE|DEPLOY FAILED)/.test(label);
-          const key = `${tr.project}-${id}`, isOpen = opened[key] === true, has = list.length > 0;
-          const rowEl = h_flex().id(id).px(10).h(28).gap(6).items_center().cursor_pointer()
-            .border_b(1).border_color("#151922").hover((e) => e.bg("#0c1017")).on_click(this.guard(() => { if (open) this.open(open); }))
-            .child(col(66, h_flex().gap(1).items_center().children(tiles(at))))
-            .child(col(52, div().text_size(10.5).font_family(mono).text_color(hot ? AMB : t.foreground).opacity(op ?? 1).child(flight)))
-            .child(col(40, div().text_size(10.5).font_family(mono).text_color(t.muted).opacity(op ?? 1).child(closes)))
-            .child(h_flex().flex_1().min_w(0).gap(5).items_center().opacity(op ?? 1)
-              .child(blink ? div().w(9).flex_none().text_size(10).text_color(color).frames(["●", "●", "●", "○"], 450)
-                : div().w(8).h(8).rounded(4).flex_none().bg(dot ? "#05070a" : color).when(!!dot, (e) => e.border(2).border_color(color)))
-              .child(div().flex_1().min_w(0).truncate().text_size(9.5).font_family(mono).font_semibold().text_color(color).child(label)))
-            .child(has ? div().id(`${id}-tg`).w(18).h(22).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.muted).cursor_pointer()
-                .hover((e) => e.bg("#151922").text_color(t.foreground))
-                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                .on_click((_e, cx) => { cx.stop_propagation(); try { setShared("bhote.planeOpen", { ...opened, [key]: !isOpen }); } catch (_e2) { /* not kept */ } cx.notify(); })
-                .child(svg(isOpen ? "mods/bhote/chevron-up.svg" : "mods/bhote/chevron-down.svg").size(12))
-              : div().w(18).flex_none());
-          if (!has || !isOpen) return rowEl;
-          return v_flex().flex_none().child(rowEl).children(paxOf(list).map((r, i) => h_flex().id(`${id}-p${i}`).px(10).h(20).gap(8).items_center().bg("#080b10").cursor_pointer()
-            .hover((e) => e.bg("#0c1017")).on_click(this.guard(() => { if (r.url) this.open(r.url); }))
-            .child(div().w(8).flex_none().text_size(10).font_family(mono).text_color(t.dim).child("└"))
-            .when(!!r.num, (e) => e.child(div().flex_none().text_size(9.5).font_family(mono).text_color(YEL).child(r.num)))
-            .child(div().flex_1().min_w(0).truncate().text_size(9.5).font_family(mono).text_color(t.muted).child(r.text))
-            .child(div().flex_none().text_size(9).font_family(mono).text_color(t.dim).child(r.right ?? ""))));
-        };
-        const paxFor = (d) => (cd && d === cd) || (d === leaving && !car) ? tr.riders : d === openSlot ? (car ? (tr.later ?? []) : tr.riders) : [];
-        const depEl = v_flex().id(`rt-board-${tr.project}`).flex_none().mx(10).my(4).rounded(8).bg("#05070a").border(1).border_color(t.border).overflow_hidden()
-          .when(!!tr.last, (e) => e.child(line(`rt-lastrow-${tr.project}`, lastHm, `PR-${tr.last.number}`, tr.last.landed ? clock(tr.last.landed) : deployLive ? `+${hmin((Date.now() / 1000 - tr.last.at) / 60)}` : clock(tr.last.at), false, tr.last.none ? "CANCELLED" : tr.last.min != null ? `ARRIVED (${tr.last.min} MIN)` : tr.last.failed ? "DEPLOY FAILED" : deployLive ? "DEPARTING" : "DEPARTED", tr.last.none ? t.muted : tr.last.failed && tr.last.min == null ? t.blocked : tr.last.min != null || !deployLive ? GRN : AMB, tr.last.none ? 0.85 : tr.last.min != null || deployLive || tr.last.failed ? null : 0.85, tr.last.url, tr.last.riders, tr.last.hot)))
-          .children((slotsRef = slots).map((d, si) => {
-            const [label, color, op] = status(d), mine = cd && d === cd;
-            return line(`rt-slot-${tr.project}-${d.at}`, d.at, mine && car ? `PR-${car.number}` : "—", note(d, label, si), label.startsWith("READY"), label, color, op, mine && car ? car.url : url, paxFor(d));
-          }));
-        // Departures or Arrivals (a tab on the right): the arrivals are the last four flights that landed, i.e. the carriers merged into main
-        const view = (() => { try { return shared("bhote.planeView") === "arrivals" ? "arrivals" : "departures"; } catch (_e) { return "departures"; } })();
-        const shortAgo = (sec) => { const m = Math.max(0, Math.floor((Date.now() / 1000 - sec) / 60)); return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
-        const arrEl = v_flex().id(`rt-arrivals-${tr.project}`).flex_none().mx(10).my(4).rounded(8).bg("#05070a").border(1).border_color(t.border).overflow_hidden()
-          .children((tr.arrived ?? []).slice(0, 4).map((a) => { const x = new Date(a.at * 1000), hmA = `${String(x.getHours()).padStart(2, "0")}:${String(x.getMinutes()).padStart(2, "0")}`;
-            return line(`rt-arr-${tr.project}-${a.number}`, hmA, `PR-${a.number}`, a.landed ? clock(a.landed) : shortAgo(a.at), false, a.none ? "CANCELLED" : a.min != null ? `ARRIVED (${a.riders.length ? "" : "EMPTY · "}${a.min} MIN)` : a.failed ? "DEPLOY FAILED" : a.riders.length ? "ARRIVED" : "ARRIVED (EMPTY)", a.none ? t.muted : a.failed && a.min == null ? t.blocked : a.riders.length ? GRN : t.muted, !a.none && (a.riders.length || a.failed) ? null : 0.85, a.url, a.riders, a.hot); }))
-          .when(!(tr.arrived ?? []).length, (e) => e.child(div().px(10).h(28).flex().items_center().text_size(9.5).font_family(mono).text_color(t.dim).child("NO ARRIVALS YET")));
-        const other = view === "arrivals" ? "Departures" : "Arrivals";
-        rows.push(h_flex().id(`rt-bh-${tr.project}`).flex_none().px(12).pt(4).pb(2).gap(8).items_center()
-          .child(div().w(24).h(24).flex_none().flex().items_center().justify_center().rounded(5).bg(YEL).border(1).border_color("#111").child(svg(view === "arrivals" ? "mods/bhote/plane-land.svg" : "mods/bhote/plane.svg").size(16).text_color("#111")))
-          .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(view === "arrivals" ? "Arrivals" : "Departures"))
-          // the other sign, in grey: a click switches to it (it becomes the yellow one)
-          .child(h_flex().id(`rt-tab-${tr.project}`).flex_none().gap(6).items_center().px(4).h(26).rounded(6).cursor_pointer()
-            .hover((e) => e.bg(t.hover))
-            .on_click(this.guard((_e, cx) => { try { setShared("bhote.planeView", view === "arrivals" ? "departures" : "arrivals"); } catch (_e2) { /* not kept */ } cx.notify(); }))
-            .child(div().w(20).h(20).flex_none().flex().items_center().justify_center().rounded(4).bg(t.raised ?? "#2a2d33").border(1).border_color(t.border)
-              .child(svg(view === "arrivals" ? "mods/bhote/plane.svg" : "mods/bhote/plane-land.svg").size(13).text_color(t.dim)))
-            .child(div().text_size(12).font_semibold().text_color(t.dim).child(other))));
-        rows.push(view === "arrivals" ? arrEl : depEl);
-        if (view === "arrivals") continue;
-        continue;
+      // the last trip: what was part of that release (dimmer than what is to come; a click on its dot folds it, kept across reloads)
+      if (tr.last) {
+        const lk = kidsOf(tr.slug, tr.last.riders), n = tr.last.riders.length;
+        rows.push(headRow(`rt-last-${tr.project}`, "done", `${pre}Last flight · ${clockOf(tr.last.at)}`, `${n} PR${n === 1 ? "" : "s"} · ${ago(tr.last.at)}`, tr.last.url, lk.length > 0 && !lastIsShut,
+          (cx) => { try { setShared("bhote.trainLastShut", !lastIsShut); } catch (_e) { /* not kept */ } cx.notify(); }, false));
+        if (!lastIsShut) lk.forEach((r, i) => rows.push(kidRow(`rt-lk-${tr.project}-${i}`, r, i === lk.length - 1, r.url, true)));
       }
       if (leaving) { rows.push(headRow(`rt-leave-${tr.project}`, "running", `${pre}Departing · ${leaving.at}`, `${leaving.since} min ago`, url, kids.length > 0)); board(tr.project + "-l"); }
       if (car) {
         const e = this.checkEstimate(car.checks);
-        // the words of a railway: boarding closed (the draft is cut, review runs), dispatching (set to ready, CI not started), departing (CI runs), ready for departure (all green, only the merge is missing), stopped (red)
-        const word = kind === "draft" ? "Boarding closed" : kind === "ready" ? "Dispatching" : kind === "green" ? "Ready to depart" : kind === "failed" ? "Stopped" : "Dispatching";
+        // the words of a railway: boarding closed (the draft is cut, review runs), dispatching (set to ready, CI not started or running), ready to depart (all green, only the merge is missing), stopped (red)
+        const word = kind === "draft" ? "Boarding closed" : kind === "green" ? "Ready to depart" : kind === "failed" ? "Stopped" : "Dispatching";
         const right = kind === "draft" ? `review till ${upcoming?.readyBy ?? ""}` : kind === "ready" ? "no checks yet" : kind === "green" ? (upcoming && upcoming.since <= 120 && upcoming.dm > 1200 ? `late · ${upcoming.since} min` : "on plan") : kind === "failed" ? "failed" : `${e.finished}/${e.total} checks`;
-        rows.push(headRow(`rt-car-${tr.project}`, kind === "failed" ? "failed" : kind === "under" ? "running" : kind === "green" ? "done" : "next", `${pre}${upcoming?.at ?? ""} · ${word}`, right, car.url, kids.length > 0, null, kind === "green"));   // (ready for departure: a green border, not filled)
+        // ready to depart: a green ring, not filled
+        rows.push(headRow(`rt-car-${tr.project}`, kind === "failed" ? "failed" : kind === "under" ? "running" : kind === "green" ? "done" : "next", `${pre}${upcoming?.at ?? ""} · ${word}`, right, car.url, kids.length > 0, null, kind === "green"));
         board(tr.project);
       }
       deps.forEach((d, i) => {
         const first = i === 0 && !car && !leaving;
-        // before the cut: when it is due; the cut is three hours before the departure
-        const right = first ? (d.dm > PLANE_CUT ? `closes ${d.cutAt}` : !tr.riders.length ? `no passengers` : PLANE_CUT - d.dm > 10 ? `cut overdue` : `closes now`) : `in ${d.in}`;
+        const right = first ? (d.dm > PLANE_CUT ? `closes ${d.cutAt}` : !tr.riders.length ? `no passengers` : PLANE_CUT - d.dm > CUT_OVERDUE_MIN ? `cut overdue` : `closes now`) : `in ${d.in}`;
         rows.push(headRow(`rt-dep-${tr.project}-${d.at}`, first ? "next" : "later", `${pre}${d.at}`, right, url, (first && kids.length > 0) || (i === 0 && !!car && laterKids.length > 0)));
         if (first) board(tr.project);
         else if (i === 0 && car) board(tr.project + "-n", laterKids);
       });
     }
     return [v_flex().id("release-train").flex_none().pt(4).pb(5).child(head).children(rows)];
+  }
+
+  // The departure board of a project's plane: the last flight first (its pull request id, the slot it left from), then the departures still to come (the one with
+  // a carrier or under way first); or, behind the tab, the arrivals: the last four flights that went. A row's toggle opens its passengers.
+  planeBoard(t, tr, all, { leaving, kind, cd }, url) {
+    const car = tr.carrier, last = tr.last, later = tr.later ?? [];
+    const mono = settings()?.font_family ?? "Menlo", YEL = "#f5c518", AMB = "#fbbf24", PUR = t.ansi5 ?? "#a78bfa", BLU = t.ansi4 ?? "#60a5fa", GRN = t.ansi2 ?? t.done, FADED = 0.85;
+    const hmin = (m) => { m = Math.max(0, Math.round(m)); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}m`; };
+    const shortAgo = (sec) => { const m = Math.max(0, Math.floor((Date.now() / 1000 - sec) / 60)); return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
+    // check-in goes to one flight only: the first whose boarding has not closed (a pull request merged now flies with it); the ones after it are not open yet
+    const openSlot = all.filter((d) => !(d.since < d.dm) && d !== cd && d !== leaving).sort((a, b) => a.dm - b.dm)[0];
+    // the slot the last flight left from (a hotfix has none); it is the last flight's row and never shows a second time among the departures, not even while
+    // its carrier is still listed as open right after the merge
+    const lastSlot = last && !last.hot ? all.filter((d) => d.since < d.dm && Date.now() - d.since * MINUTE_MS <= last.at * 1000 + LAST_SLOT_GRACE_MS).sort((a, b) => a.since - b.since)[0] : null;
+    const first = (d) => d === cd || d === leaving;
+    const slots = all.filter((d) => d !== lastSlot && (first(d) || !(d.since < d.dm))).sort((a, b) => (first(b) - first(a)) || a.dm - b.dm);
+
+    // The state of a row, in one place: its label, colour, opacity and the small grey figure (note).
+    const state = (label, color, op, note) => ({ label, color, op, note });
+    // a departure: boarding open = how long it stays open; not open yet = when the one before it closes; departing/late = how long under way; overdue = how long
+    // past the cut; otherwise the time to the departure
+    const slotState = (d, i) => {
+      const toGo = hmin(d.dm);
+      if (d === cd) {
+        // the departure time is reached and the carrier is not merged yet: the servers are at it now (the merge, then the build and the deploy on main)
+        if (d.since < d.dm && d.since < LATE_MAX_MIN && kind !== "failed" && kind !== "under") return state(d.since < LEAVING_MIN ? "DEPARTING" : `LATE ${d.since} MIN`, AMB, null, `+${hmin(d.since)}`);
+        if (kind === "draft") return state("BOARDING CLOSED", PUR, null, toGo);
+        if (kind === "ready") return state("DISPATCHING", BLU, null, toGo);
+        if (kind === "green") return tr.riders.length ? state("READY TO DEPART", GRN, null, toGo) : state("CANCELLED (EMPTY)", t.muted, null, toGo);
+        if (kind === "failed") return state("STOPPED", t.blocked, null, toGo);
+        const e = this.checkEstimate(car.checks);
+        return state(`DISPATCHING · CI ${e.finished}/${e.total}`, BLU, null, toGo);
+      }
+      if (d === leaving) return state("DEPARTING", AMB, null, `+${hmin(d.since)}`);
+      if (d !== openSlot) return state("NOT OPEN YET", t.dim, 0.55, slots[i - 1]?.cutAt ?? "");
+      if (d.dm > PLANE_CUT) return state("BOARDING OPEN", GRN, null, hmin(d.dm - PLANE_CUT));
+      if (!tr.riders.length) return state("NO PASSENGERS", t.dim, null, toGo);
+      if (PLANE_CUT - d.dm > CUT_OVERDUE_MIN) return state("CUT OVERDUE · SYNC?", t.blocked, null, `+${hmin(PLANE_CUT - d.dm)}`);
+      return state("BOARDING CLOSING", PUR, 0.8, "now");
+    };
+    // a flight that went, as the first row of the departures or among the arrivals: arrived once its frontend and backend deploys are through (min), cancelled when it
+    // deployed nothing (none). On the departures it is departing while the servers still build and deploy it; the arrivals tell an empty flight (no passengers).
+    const flownState = (f, arrivals) => {
+      const live = !arrivals && Date.now() / 1000 - f.at < DEPLOY_LIVE_SEC && f.min == null && !f.failed;
+      const empty = arrivals && !f.riders.length;
+      const note = f.landed ? clockOf(f.landed) : arrivals ? shortAgo(f.at) : live ? `+${hmin((Date.now() / 1000 - f.at) / 60)}` : clockOf(f.at);
+      if (f.none) return state("CANCELLED", t.muted, FADED, note);
+      if (f.min != null) return state(`ARRIVED (${empty ? "EMPTY · " : ""}${f.min} MIN)`, empty ? t.muted : GRN, empty ? FADED : null, note);
+      if (f.failed) return state("DEPLOY FAILED", t.blocked, null, note);
+      if (arrivals) return empty ? state("ARRIVED (EMPTY)", t.muted, FADED, note) : state("ARRIVED", GRN, null, note);
+      return live ? state("DEPARTING", AMB, null, note) : state("DEPARTED", GRN, FADED, note);
+    };
+
+    let opened = {};
+    try { opened = shared("bhote.planeOpen") ?? {}; } catch (_e) { opened = {}; }
+    const col = (w2, el) => div().w(w2).flex_none().child(el);
+    const tiles = (at) => at.split("").map((ch) => ch === ":" ? div().w(5).flex_none().flex().justify_center().text_size(11).font_family(mono).text_color(YEL).child(":")
+      : div().w(10).h(17).flex_none().flex().items_center().justify_center().rounded(2).bg("#14171c").border(1).border_color("#232831").text_size(11).font_family(mono).text_color(YEL).child(ch));
+    // a row: the time as split-flap tiles, the flight (an amber number: a hotfix), the small grey figure and the state; ring: a hollow dot (ready to depart)
+    const line = (id, at, flight, { label, color, op, note }, { ring = false, open = "", pax = [], hot = false }) => {
+      // what runs or does not fit blinks: a departing flight, a stopped one, a late one, boarding that did not close, a failed deploy
+      const blink = /^(DEPARTING|STOPPED|LATE|CUT OVERDUE|DEPLOY FAILED)/.test(label);
+      const key = `${tr.project}-${id}`, isOpen = opened[key] === true, has = pax.length > 0;
+      const rowEl = h_flex().id(id).px(10).h(28).gap(6).items_center().cursor_pointer()
+        .border_b(1).border_color("#151922").hover((e) => e.bg("#0c1017")).on_click(this.guard(() => { if (open) this.open(open); }))
+        .child(col(66, h_flex().gap(1).items_center().children(tiles(at))))
+        .child(col(52, div().text_size(10.5).font_family(mono).text_color(hot ? AMB : t.foreground).opacity(op ?? 1).child(flight)))
+        .child(col(40, div().text_size(10.5).font_family(mono).text_color(t.muted).opacity(op ?? 1).child(note)))
+        .child(h_flex().flex_1().min_w(0).gap(5).items_center().opacity(op ?? 1)
+          .child(blink ? div().w(9).flex_none().text_size(10).text_color(color).frames(["●", "●", "●", "○"], 450)
+            : div().w(8).h(8).rounded(4).flex_none().bg(ring ? "#05070a" : color).when(ring, (e) => e.border(2).border_color(color)))
+          .child(div().flex_1().min_w(0).truncate().text_size(9.5).font_family(mono).font_semibold().text_color(color).child(label)))
+        .child(has ? div().id(`${id}-tg`).w(18).h(22).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.muted).cursor_pointer()
+            .hover((e) => e.bg("#151922").text_color(t.foreground))
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_click((_e, cx) => { cx.stop_propagation(); try { setShared("bhote.planeOpen", { ...opened, [key]: !isOpen }); } catch (_e2) { /* not kept */ } cx.notify(); })
+            .child(svg(isOpen ? "mods/bhote/chevron-up.svg" : "mods/bhote/chevron-down.svg").size(12))
+          : div().w(18).flex_none());
+      if (!has || !isOpen) return rowEl;
+      return v_flex().flex_none().child(rowEl).children(paxOf(tr.slug, pax).map((r, i) => h_flex().id(`${id}-p${i}`).px(10).h(20).gap(8).items_center().bg("#080b10").cursor_pointer()
+        .hover((e) => e.bg("#0c1017")).on_click(this.guard(() => { if (r.url) this.open(r.url); }))
+        .child(div().w(8).flex_none().text_size(10).font_family(mono).text_color(t.dim).child("└"))
+        .when(!!r.num, (e) => e.child(div().flex_none().text_size(9.5).font_family(mono).text_color(YEL).child(r.num)))
+        .child(div().flex_1().min_w(0).truncate().text_size(9.5).font_family(mono).text_color(t.muted).child(r.text))
+        .child(div().flex_none().text_size(9).font_family(mono).text_color(t.dim).child(r.right ?? ""))));
+    };
+    // a departure's passengers: the riders fly with the carrier's or the leaving departure; the open slot takes the rest of develop (all riders while there is no carrier)
+    const paxFor = (d) => d === cd || d === leaving ? tr.riders : d === openSlot ? (car ? later : tr.riders) : [];
+    const box = (id) => v_flex().id(id).flex_none().mx(10).my(4).rounded(8).bg("#05070a").border(1).border_color(t.border).overflow_hidden();
+    const flownLine = (id, at, f, arrivals) => line(id, at, `PR-${f.number}`, flownState(f, arrivals), { open: f.url, pax: f.riders, hot: f.hot });
+
+    let view = "departures";
+    try { if (shared("bhote.planeView") === "arrivals") view = "arrivals"; } catch (_e) { view = "departures"; }
+    const arrivals = view === "arrivals";
+    const boardEl = arrivals
+      ? box(`rt-arrivals-${tr.project}`)
+        .children((tr.arrived ?? []).slice(0, 4).map((f) => flownLine(`rt-arr-${tr.project}-${f.number}`, clockOf(f.at), f, true)))
+        .when(!(tr.arrived ?? []).length, (e) => e.child(div().px(10).h(28).flex().items_center().text_size(9.5).font_family(mono).text_color(t.dim).child("NO ARRIVALS YET")))
+      : box(`rt-board-${tr.project}`)
+        .when(!!last, (e) => e.child(flownLine(`rt-lastrow-${tr.project}`, lastSlot?.at ?? clockOf(last.at), last, false)))
+        .children(slots.map((d, i) => {
+          const mine = !!car && d === cd, st = slotState(d, i);
+          return line(`rt-slot-${tr.project}-${d.at}`, d.at, mine ? `PR-${car.number}` : "—", st, { ring: st.label.startsWith("READY"), open: mine ? car.url : url, pax: paxFor(d) });
+        }));
+    // the sign of the view, and the other one in grey: a click switches to it (it becomes the yellow one)
+    const sign = h_flex().id(`rt-bh-${tr.project}`).flex_none().px(12).pt(4).pb(2).gap(8).items_center()
+      .child(div().w(24).h(24).flex_none().flex().items_center().justify_center().rounded(5).bg(YEL).border(1).border_color("#111").child(svg(arrivals ? "mods/bhote/plane-land.svg" : "mods/bhote/plane.svg").size(16).text_color("#111")))
+      .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(arrivals ? "Arrivals" : "Departures"))
+      .child(h_flex().id(`rt-tab-${tr.project}`).flex_none().gap(6).items_center().px(4).h(26).rounded(6).cursor_pointer()
+        .hover((e) => e.bg(t.hover))
+        .on_click(this.guard((_e, cx) => { try { setShared("bhote.planeView", arrivals ? "departures" : "arrivals"); } catch (_e2) { /* not kept */ } cx.notify(); }))
+        .child(div().w(20).h(20).flex_none().flex().items_center().justify_center().rounded(4).bg(t.raised ?? "#2a2d33").border(1).border_color(t.border)
+          .child(svg(arrivals ? "mods/bhote/plane.svg" : "mods/bhote/plane-land.svg").size(13).text_color(t.dim)))
+        .child(div().text_size(12).font_semibold().text_color(t.dim).child(arrivals ? "Departures" : "Arrivals")));
+    return [sign, boardEl];
   }
 
   prCard(t, id, pr, o = {}) {
