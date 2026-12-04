@@ -235,9 +235,9 @@ function postStages(proj) {
   return proj?.stages?.length ? proj.stages : ["Deploy"];
 }
 
-// The next departure of the merge train: the times of its Train stage ("Train (07:00, 12:00, 16:00, 22:00)"), in the time of this machine.
 // The departures of the merge train that are still to come, the next first: [{ at: "12:00", in: "1 h 20 min" }] (the times of its Train stage, the time of this machine).
 const hm = (m) => { const x = ((m % 1440) + 1440) % 1440; return `${String(Math.floor(x / 60)).padStart(2, "0")}:${String(x % 60).padStart(2, "0")}`; };
+const clockOf = (sec) => { const x = new Date(sec * 1000); return hm(x.getHours() * 60 + x.getMinutes()); };
 function trainDepartures(proj) {
   const l = postStages(proj).find((x) => x.split(" (")[0] === "Train") ?? "";
   const times = [...new Set([...l.matchAll(/(\d{1,2}):(\d{2})/g)].map((m) => Number(m[1]) * 60 + Number(m[2])))];
@@ -245,7 +245,7 @@ function trainDepartures(proj) {
   return times.map((x) => ({ x, dm: x > now ? x - now : x - now + 1440 })).sort((a, b) => a.dm - b.dm).map(({ x, dm }) => ({
     since: (now - x + 1440) % 1440,   // (minutes since it last left)
     dm,   // (minutes until it leaves)
-    cutAt: hm(x - PLANE_CUT), readyBy: hm(x - PLANE_READY),   // (the cut: three hours before the departure, the draft pull request is to be ready one hour before)
+    cutAt: hm(x - PLANE_CUT), readyBy: hm(x - PLANE_READY),
     at: hm(x),
     in: dm >= 60 ? `${Math.floor(dm / 60)} h ${dm % 60} min` : `${dm} min` }));
 }
@@ -255,36 +255,57 @@ function noPrefix(title) {
   const t = s.replace(/^[A-Za-z][\w .,\/&-]{0,40}?(\([^)]*\))?:\s+(?=\S)/, "");
   return t || s;
 }
-// Where a project's train stands (the cut model: develop stays open; three hours before a departure its head is cut into a draft pull request train/<time>-1 into main,
-// it is reviewed, set to ready (at the latest an hour before), then CI runs once and it is merged): draft | ready | under (CI runs) | failed | leaving | cut (the cut is due) | next
-// The departure a carrier belongs to: its branch carries the cut time (UTC, train/YYYYMMDD-HHMM-n), the departure is three hours after it (the cut may lag a few minutes).
-// The train's own setting (GET /api/admin/release-train: cut_hours, ready_hours), read now and then through the secret store (env imsread); until it is known: cut 3 h, ready 1 h before the departure.
+// The cut model: develop stays open; PLANE_CUT minutes before a departure its head is cut into a draft pull request train/<cut time UTC>-1 into main, it is
+// reviewed, set to ready (at the latest PLANE_READY minutes before the departure), then CI runs once and it is merged.
+// Both come from the train's own setting (GET /api/admin/release-train: cut_hours, ready_hours), read now and then through the secret store (env imsread).
 let PLANE_CUT = 180, PLANE_READY = 60, planeCfgAt = 0;
+const MINUTE_MS = 60000, PLANE_CFG_EVERY_MS = 10 * MINUTE_MS, PLANE_CFG_RETRY_MS = MINUTE_MS;
+// the cut job runs a few minutes after its nominal time, so the time in a carrier branch is matched to a departure with some slack
+const CUT_LAG_MIN = 5, CARRIER_MATCH_MIN = 30;
+// leaving: a departure of the last LEAVING_MIN minutes with riders and no carrier yet; a carrier still open after its departure is late for LATE_MAX_MIN, then only its own state counts
+const LEAVING_MIN = 10, LATE_MAX_MIN = 180, CUT_OVERDUE_MIN = 10;
+// a merged flight is watched for its landing for LAND_WATCH_SEC and shown as departing for DEPLOY_LIVE_SEC; a green pipeline without any deploy job only counts as
+// "nothing to deploy" after NO_DEPLOY_AFTER_SEC (right after the merge the deploy jobs may not have reported yet)
+const LAND_WATCH_SEC = 6 * 3600, DEPLOY_LIVE_SEC = 3 * 3600, NO_DEPLOY_AFTER_SEC = 600;
+// the slot of the last flight: a departure time that its carrier was merged at most LAST_SLOT_GRACE_MS after
+const LAST_SLOT_GRACE_MS = 10 * MINUTE_MS;
+const PAX_MAX = 8;
+// pull requests into main that are no flight (neither a carrier train/... nor a hotfix)
+const NO_FLIGHT_BRANCH = /^(sync|dependabot)\//;
 async function loadPlaneConfig() {
-  if (Date.now() - planeCfgAt < 600000) return;
+  if (Date.now() - planeCfgAt < PLANE_CFG_EVERY_MS) return;
   planeCfgAt = Date.now();
+  let c = null;
   try {
     const r = await exec("sh", ["-c", `PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; bhote env run imsread -- sh -c 'curl -s -m 15 -H "x-api-key: $IMS_PROD_API_KEY" https://ims-api.bilendo.de/api/admin/release-train'`], { timeout: 30000 });
-    const c = JSON.parse(r.stdout)?.config;
-    if (c && c.cut_hours > 0) { PLANE_CUT = c.cut_hours * 60; PLANE_READY = (c.ready_hours ?? 1) * 60; }
-    else planeCfgAt = Date.now() - 540000;   // (no answer: asks again in a minute)
-  } catch (_e) { planeCfgAt = Date.now() - 540000; }
+    c = JSON.parse(r.stdout)?.config;
+  } catch (_e) { c = null; }
+  if (c && c.cut_hours > 0) { PLANE_CUT = c.cut_hours * 60; PLANE_READY = (c.ready_hours ?? 1) * 60; }
+  else planeCfgAt = Date.now() - PLANE_CFG_EVERY_MS + PLANE_CFG_RETRY_MS;
 }
+// The departure a carrier belongs to: its branch carries the cut time (UTC, train/YYYYMMDD-HHMM-n), the departure is PLANE_CUT minutes after it.
 function carrierDeparture(car, all) {
   const m = /^train\/(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(car?.branch ?? "");
   if (!m) return null;
-  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) + (PLANE_CUT - 5) * 60000), want = d.getHours() * 60 + d.getMinutes();
-  return all.find((x) => { const [h, mi] = x.at.split(":").map(Number); const diff = (h * 60 + mi - want + 1440) % 1440; return diff <= 30; }) ?? null;
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) + (PLANE_CUT - CUT_LAG_MIN) * MINUTE_MS), want = d.getHours() * 60 + d.getMinutes();
+  return all.find((x) => { const [h, mi] = x.at.split(":").map(Number); return (h * 60 + mi - want + 1440) % 1440 <= CARRIER_MATCH_MIN; }) ?? null;
 }
+// The carrier among the open train/ pull requests: the cut one is the draft train/<cut time>-1; a red train is retried with more carriers (-2, -3: no drafts,
+// CI starts at once); probes (train/probe-<time>) are no carriers.
+function cutCarrier(prs) {
+  return prs.filter((x) => !/^train\/probe-/.test(x.headRefName))
+    .sort((a, b) => (b.isDraft - a.isDraft) || (/-1$/.test(b.headRefName) - /-1$/.test(a.headRefName)) || a.number - b.number)[0] ?? null;
+}
+// Where a project's plane stands: draft | ready (no check yet) | under (CI runs) | failed | green (only the merge is missing) | leaving | cut (the cut is due) | next;
+// cd is the departure of the carrier.
 function trainPhase(tr, all) {
   const car = tr.carrier;
-  const leaving = !car && tr.riders.length > 0 ? all.filter((d) => d.since <= 10).sort((a, b) => a.since - b.since)[0] : null;
+  const leaving = !car && tr.riders.length > 0 ? all.filter((d) => d.since <= LEAVING_MIN).sort((a, b) => a.since - b.since)[0] : null;
   const nx = all.find((d) => d !== leaving);
   let kind = "next";
   if (car) {
-    const bad = car.checks.some((c) => c.state === "failed") && !car.checks.some((c) => c.state === "running");
     const live = car.checks.some((c) => c.state === "running");
-    // not a draft any more: CI runs (under), is red (failed) or is through and green (green: only the merge is missing); no check yet = ready
+    const bad = !live && car.checks.some((c) => c.state === "failed");
     kind = car.draft ? "draft" : !car.checks.length ? "ready" : bad ? "failed" : live ? "under" : "green";
   } else if (leaving) kind = "leaving";
   else if (nx && nx.dm <= PLANE_CUT) kind = "cut";
@@ -457,6 +478,18 @@ async function apiGet(key, argv) {
 // what the pipeline on main builds or releases (build-backend, release-frontend, ...) and the deploy that belongs to it: a flight has arrived when every deploy that its pipeline planned has run through (a pure frontend, portal or backend pipeline plans only its own)
 const DEPLOYS = [["build-backend", "deploy-ecs-backend"], ["release-frontend", "deploy-frontend"], ["release-portal", "deploy-portal"], ["build-collab", "deploy-ecs-collab"]];
 const secOf = (iso) => { const n = Date.parse(iso ?? ""); return Number.isFinite(n) ? Math.floor(n / 1000) : 0; };
+// The landing of a flight, from the commit statuses of its merge commit ([{ n: context, s: state, t: updated_at }]): failed = the first red job; land = { landed, min }
+// once every deploy its pipeline planned has run through, or { landed, min, none: true } when the pipeline went through without any build or deploy job (a carrier of only
+// sync merges changes no file: nothing will land); landed = the last status update, min = the flight time from the merge.
+function flightLanding(sts, mergedSec) {
+  const failed = (sts.find((x) => x.s === "failure" || x.s === "error")?.n ?? "").replace(/^ci\/circleci: /, "");
+  if (!sts.length || !sts.every((x) => x.s === "success")) return { failed, land: null };
+  const has = (job) => sts.some((x) => x.n.endsWith(job));
+  const landed = Math.max(...sts.map((x) => secOf(x.t))), min = Math.max(0, Math.round((landed - mergedSec) / 60));
+  if (DEPLOYS.some(([, deploy]) => has(deploy)) && DEPLOYS.every(([build, deploy]) => !has(build) || has(deploy))) return { failed, land: { landed, min } };
+  if (!DEPLOYS.some(([build, deploy]) => has(build) || has(deploy)) && Date.now() / 1000 - mergedSec > NO_DEPLOY_AFTER_SEC) return { failed, land: { landed, min, none: true } };
+  return { failed, land: null };
+}
 
 // This machine's name in bhote's tasks: "Mac" on macOS (HOST), else the short hostname.
 // A checkbox. Off: an empty rounded square with a clear border. On: filled with the accent, with a drawn check mark. Mixed (some of
@@ -4001,8 +4034,8 @@ export default class Bhote extends View {
       .map((p) => this.trains.find((x) => x.project === p.title) ?? { project: p.title, slug: "", riders: [], later: [], arrived: [], carrier: null });
   }
 
-  // The merge train of the projects (left panel): the trip that is under way (the open carrier pull request train/<time>-<n> into main) and the riders, the pull
-  // requests merged into develop since the last trip (the merge commits between main and develop, whoever merged them; the sync of main into develop is no rider).
+  // The merge train of the projects (left panel): the trip that is under way (the open carrier pull request train/<time>-<n> into main), the riders (the pull
+  // requests merged into develop since the last trip, whoever merged them; the sync of main into develop is no rider) and the flights that went.
   loadTrains(cx) {
     if (this.trainLoading) return;
     const list = this.projects.filter((p) => postStages(p).some((l) => l.split(" (")[0] === "Train"));
@@ -4017,44 +4050,19 @@ export default class Bhote extends View {
           const m = /^github\.com\/([^/]+\/[^/]+)$/i.exec(repo);
           if (!m) continue;
           const slug = m[1], mainBr = p.deployBranches[p.deployBranches.length - 1] || "main";
-          let car = null, riders = [], last = null; const arrived = [];
-          const ridersOf = async (base, head) => JSON.parse((await cachedGh(["api", `repos/${slug}/compare/${base}...${head}`, "--jq", '[.commits[] | select(.commit.message | startswith("Merge pull request")) | {m: (.commit.message | split("\n")), a: .author.login}]'])).stdout)
+          const gh = async (argv) => JSON.parse((await cachedGh(argv)).stdout);
+          const ridersOf = async (base, head) => (await gh(["api", `repos/${slug}/compare/${base}...${head}`, "--jq", '[.commits[] | select(.commit.message | startswith("Merge pull request")) | {m: (.commit.message | split("\n")), a: .author.login}]']))
             .map((c) => { const n = /^Merge pull request #(\d+) from [^/]+\/(?!sync\/)/.exec(c.m[0]); return n ? { number: Number(n[1]), title: (c.m.slice(1).find((x) => x.trim()) ?? "").trim(), author: c.a ?? "" } : null; }).filter(Boolean).reverse();
-          try { car = JSON.parse((await cachedGh(["pr", "list", "-R", slug, "--state", "open", "--base", mainBr, "--search", "head:train/", "--limit", "10", "--json", "number,url,title,statusCheckRollup,isDraft,headRefName"])).stdout)
-            // the cut carrier is the draft train/<cut time UTC>-1; a red train is searched with more carriers (-2, -3: no drafts, CI starts at once), probes are train/probe-<time>
-            .filter((x) => !/^train\/probe-/.test(x.headRefName)).sort((a, b) => (b.isDraft - a.isDraft) || (/-1$/.test(b.headRefName) - /-1$/.test(a.headRefName)) || a.number - b.number)[0] ?? null; } catch (_e) { /* no trip known */ }
-          // what sits on the train: with a carrier the pull requests the cut took along (main..carrier), the rest of develop rides with the next train
-          let later = [];
+          let car = null, riders = [], later = [], last = null;
+          const arrived = [];
+          try { car = cutCarrier(await gh(["pr", "list", "-R", slug, "--state", "open", "--base", mainBr, "--search", "head:train/", "--limit", "10", "--json", "number,url,title,statusCheckRollup,isDraft,headRefName"])); } catch (_e) { /* no trip known */ }
+          // with a carrier the riders are what the cut took along (main..carrier); the rest of develop flies with the next plane
           try {
             riders = await ridersOf(mainBr, car?.headRefName ?? "develop");
-            if (car) { const all = await ridersOf(mainBr, "develop"), on = new Set(riders.map((r) => r.number)); later = all.filter((r) => !on.has(r.number)); }
+            if (car) { const on = new Set(riders.map((r) => r.number)); later = (await ridersOf(mainBr, "develop")).filter((r) => !on.has(r.number)); }
           } catch (_e) { /* develop not known: no riders shown */ }
-          // the last trip that went: the newest merged carrier pull request; what rode on it = the pull requests between the two parents of its merge commit (kept: it does not change)
           try {
-            const mps = JSON.parse((await cachedGh(["pr", "list", "-R", slug, "--state", "merged", "--base", mainBr, "--limit", "12", "--json", "number,url,mergedAt,mergeCommit,headRefName,title,author"])).stdout)
-              .filter((x) => !/^(sync|dependabot)\//.test(x.headRefName)).slice(0, 6);   // carriers and hotfixes (a pull request merged straight into main: "Send it now")
-            const keep = (this.trainLastKept ??= {});
-            for (const mp of mps) {
-              const hot = !/^train\//.test(mp.headRefName);
-              if (hot) keep[mp.number] = [{ number: mp.number, title: mp.title ?? "", author: mp.author?.login ?? "" }];   // a hotfix carries itself
-              else if (!keep[mp.number] && mp.mergeCommit?.oid) {
-                const par = JSON.parse((await cachedGh(["api", `repos/${slug}/commits/${mp.mergeCommit.oid}`, "--jq", "[.parents[].sha]"])).stdout);
-                if (par.length >= 2) keep[mp.number] = await ridersOf(par[0], par[1]);
-              }
-              // the landing: the deploy on main is finished = the last commit status of the merge commit (all green); flight time = landing minus merge (a landed flight does not change: kept)
-              const lk = (this.trainLandKept ??= {});
-              let failed = "";
-              if (!lk[mp.number] && mp.mergeCommit?.oid && Date.now() / 1000 - secOf(mp.mergedAt) < 6 * 3600) {
-                try {   // arrived only when the frontend AND the backend deploy have run through
-                  const sts = JSON.parse((await cachedGh(["api", `repos/${slug}/commits/${mp.mergeCommit.oid}/status`, "--jq", "[.statuses[]|{n:.context,s:.state,t:.updated_at}]"])).stdout);
-                  failed = (sts.find((x) => x.s === "failure" || x.s === "error")?.n ?? "").replace(/^ci\/circleci: /, "");
-                  if (sts.length && sts.every((x) => x.s === "success") && DEPLOYS.some((d) => sts.some((x) => x.n.endsWith(d[1]))) && DEPLOYS.every((d) => !sts.some((x) => x.n.endsWith(d[0])) || sts.some((x) => x.n.endsWith(d[1])))) { const end = Math.max(...sts.map((x) => secOf(x.t))); lk[mp.number] = { landed: end, min: Math.max(0, Math.round((end - secOf(mp.mergedAt)) / 60)) }; }
-                  // nothing to deploy (a carrier of only sync merges changes no file: the pipeline has the path filter and nothing else): the pipeline is through, nothing will land
-                  else if (sts.length && sts.every((x) => x.s === "success") && !DEPLOYS.some((d) => sts.some((x) => x.n.endsWith(d[0]) || x.n.endsWith(d[1]))) && Date.now() / 1000 - secOf(mp.mergedAt) > 600) { const end = Math.max(...sts.map((x) => secOf(x.t))); lk[mp.number] = { landed: end, min: Math.max(0, Math.round((end - secOf(mp.mergedAt)) / 60)), none: true }; }
-                } catch (_e) { /* not known yet: the next look asks again */ }
-              }
-              arrived.push({ number: mp.number, url: mp.url, at: secOf(mp.mergedAt), branch: mp.headRefName, riders: keep[mp.number] ?? [], landed: lk[mp.number]?.landed ?? 0, min: lk[mp.number]?.min ?? null, none: !!lk[mp.number]?.none, hot, failed });
-            }
+            await this.trainFlights(slug, mainBr, gh, ridersOf, arrived);
             arrived.sort((a, b) => b.at - a.at);
             last = arrived[0] ?? null;
           } catch (_e) { /* the last trip is not known */ }
@@ -4066,6 +4074,32 @@ export default class Bhote extends View {
       } catch (_e) { /* the next look asks again */ }
       this.trainLoading = false;
     });
+  }
+
+  // The flights that went, pushed onto flights: the newest carriers and hotfixes merged into main (a hotfix is a pull request merged straight into main, "Send it
+  // now", and carries itself). A carrier's passengers are the pull requests between the two parents of its merge commit; both they and a landing are kept, they do not change.
+  async trainFlights(slug, mainBr, gh, ridersOf, flights) {
+    const pax = (this.trainLastKept ??= {}), landings = (this.trainLandKept ??= {});
+    const mps = (await gh(["pr", "list", "-R", slug, "--state", "merged", "--base", mainBr, "--limit", "12", "--json", "number,url,mergedAt,mergeCommit,headRefName,title,author"]))
+      .filter((x) => !NO_FLIGHT_BRANCH.test(x.headRefName)).slice(0, 6);
+    for (const mp of mps) {
+      const hot = !/^train\//.test(mp.headRefName), oid = mp.mergeCommit?.oid, merged = secOf(mp.mergedAt);
+      if (hot) pax[mp.number] = [{ number: mp.number, title: mp.title ?? "", author: mp.author?.login ?? "" }];
+      else if (!pax[mp.number] && oid) {
+        const par = await gh(["api", `repos/${slug}/commits/${oid}`, "--jq", "[.parents[].sha]"]);
+        if (par.length >= 2) pax[mp.number] = await ridersOf(par[0], par[1]);
+      }
+      let failed = "";
+      if (!landings[mp.number] && oid && Date.now() / 1000 - merged < LAND_WATCH_SEC) {
+        try {
+          const f = flightLanding(await gh(["api", `repos/${slug}/commits/${oid}/status`, "--jq", "[.statuses[]|{n:.context,s:.state,t:.updated_at}]"]), merged);
+          failed = f.failed;
+          if (f.land) landings[mp.number] = f.land;
+        } catch (_e) { /* not known yet: the next look asks again */ }
+      }
+      const land = landings[mp.number];
+      flights.push({ number: mp.number, url: mp.url, at: merged, branch: mp.headRefName, riders: pax[mp.number] ?? [], landed: land?.landed ?? 0, min: land?.min ?? null, none: !!land?.none, hot, failed });
+    }
   }
 
   // The Release train section above the commit inspector: each departure is a group head (the trip under way first, then the departures still to come); the pull
