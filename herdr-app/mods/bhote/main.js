@@ -4069,6 +4069,9 @@ export default class Bhote extends View {
           let car = null, riders = [], later = [], last = null;
           const arrived = [];
           try { car = cutCarrier(await gh(["pr", "list", "-R", slug, "--state", "open", "--base", mainBr, "--search", "head:train/", "--limit", "10", "--json", "number,url,title,statusCheckRollup,isDraft,headRefName"])); } catch (_e) { /* no trip known */ }
+          // the develop guard tests a new develop head with a test pull request train/dev-<sha> (label develop-guard): open = develop is under test (no verdict is on GitHub yet)
+          let guard = null;
+          try { const g0 = (await gh(["pr", "list", "-R", slug, "--state", "open", "--label", "develop-guard", "--limit", "1", "--json", "number,headRefName,createdAt"]))[0]; const gm = /^train\/dev-([0-9a-f]+)/.exec(g0?.headRefName ?? ""); if (gm) guard = { number: g0.number, sha: gm[1].slice(0, 7), at: secOf(g0.createdAt) }; } catch (_e) { /* no guard known */ }
           // with a carrier the riders are what the cut took along (main..carrier); the rest of develop flies with the next plane
           try {
             riders = await ridersOf(mainBr, car?.headRefName ?? "develop");
@@ -4080,7 +4083,7 @@ export default class Bhote extends View {
             last = arrived[0] ?? null;
           } catch (_e) { /* the last trip is not known */ }
           const cks = car ? (car.statusCheckRollup ?? []).map(checkOf).filter((c) => this.checkKept(c)) : [];
-          out.push({ project: p.title, slug, riders, later, last, arrived, carrier: car ? { number: car.number, url: car.url, title: car.title, branch: car.headRefName, draft: !!car.isDraft, checks: cks } : null });
+          out.push({ project: p.title, slug, riders, later, last, arrived, guard, carrier: car ? { number: car.number, url: car.url, title: car.title, branch: car.headRefName, draft: !!car.isDraft, checks: cks } : null });
         }
         this.trainAt = Date.now();
         if (JSON.stringify(out) !== JSON.stringify(this.trains)) { this.trains = out; cx.notify(); }
@@ -4318,7 +4321,13 @@ export default class Bhote extends View {
         .child(div().w(20).h(20).flex_none().flex().items_center().justify_center().rounded(4).bg(t.raised ?? "#2a2d33").border(1).border_color(t.border)
           .child(svg(arrivals ? "mods/bhote/plane.svg" : "mods/bhote/plane-land.svg").size(13).text_color(t.dim)))
         .child(div().text_size(12).font_semibold().text_color(t.dim).child(arrivals ? "Departures" : "Arrivals")));
-    return [sign, boardEl];
+    // under the board: the develop guard is testing a new develop head (it is no flight; its test pull request is hidden everywhere else)
+    const g = tr.guard;
+    const guardEl = !g ? null : h_flex().id(`rt-guard-${tr.project}`).flex_none().mx(12).mb(4).gap(6).items_center().h(16)
+      .child(div().w(10).flex_none().text_size(10).text_color(BLU).frames(SPIN, 90))
+      .child(div().flex_1().min_w(0).truncate().text_size(9.5).font_family(mono).text_color(t.dim).child(`DEVELOP UNDER TEST @${g.sha}`))
+      .child(div().flex_none().text_size(9.5).font_family(mono).text_color(t.dim).child(hmin((Date.now() / 1000 - g.at) / 60)));
+    return guardEl ? [sign, boardEl, guardEl] : [sign, boardEl];
   }
 
   prCard(t, id, pr, o = {}) {
