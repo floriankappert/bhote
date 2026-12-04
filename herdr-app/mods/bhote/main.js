@@ -7,7 +7,7 @@
 
 import { View, div, svg, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { agents, spaces, run, theme, props, exec, home, watchFolder, shared, setShared, openOverlay, closeOverlay, machines, settings, readTextFile, writeTextFile, window, focused, nextCommand } from "herdr";
+import { agents, spaces, run, theme, props, exec, home, watchFolder, shared, setShared, openOverlay, closeOverlay, machines, settings, readTextFile, writeTextFile, window, focused, nextCommand, terminalRows } from "herdr";
 
 const STATUSES = new Set(["now", "testing", "finished", "next", "waiting", "review", "later", "done"]);
 const CARD_ORDER = ["review", "now", "testing", "deploying", "finished"];
@@ -798,6 +798,7 @@ export default class Bhote extends View {
     if (this.side === "left") { this.loadHeads(cx); cx.timer.every(8000, (cx) => { if (!hidden()) this.loadHeads(cx); }); }
     if (this.side === "left") { this.loadListen(cx); cx.timer.every(5000, (cx) => this.loadListen(cx)); cx.timer.every(4000, (cx) => this.loadMessages(cx)); }
     if (this.side === "left") { cx.timer.every(5000, (cx) => { if (!hidden() && (!this.trainAt || Date.now() - this.trainAt > 30000)) this.loadTrains(cx); }); }
+    if (this.side === "left") { cx.timer.every(10000, (cx) => this.watchScreens(cx)); }   // (also while the window is hidden: the stall clock must run while nobody looks)
     if (this.side === "left") { this.loadCommits(cx); cx.timer.every(1000, (cx) => { if (!hidden()) this.loadCommits(cx); }); }
     // Tasks are plain files: reload when one changes.
     cx.spawn(async (cx) => {
@@ -1791,6 +1792,7 @@ export default class Bhote extends View {
     if (!agent) return div().w(14).h(14).flex_none().flex().items_center().justify_center().child(svg("mods/bhote/terminal.svg").size(13).text_color(active ? t.muted : t.dim));   // (a space without an agent: a shell)
     const state = word ?? (agent.status === "working" ? "working" : agent.status === "blocked" ? "needs you" : agent.status === "done" ? "finished" : "idle");
     if (state === "working" || state === "testing" || state === "deploying" || state === "ci checks") return div().w(14).flex_none().text_color(WORK).frames(SPIN, 90);   // (the card is blue, the spinner Claude orange)
+    if (state === "stalled?") return div().w(14).flex_none().text_color(color ?? "#fbbf24").frames(["◐", "◐", "◐", "○"], 600);
     if (state === "needs you") return div().w(14).flex_none().text_color(color ?? t.blocked).child("◉");
     if (state === "finished") return div().w(14).flex_none().text_color(color ?? t.done).child("✓");
     return div().w(14).flex_none().text_color(active ? t.muted : t.dim).child("○");
@@ -3029,6 +3031,36 @@ export default class Bhote extends View {
       .when(!!j.running && lines !== null, (el) => el.child(div().text_size(10.5).text_color(t.dim).child("follows while it runs")))];
   }
 
+  // A working agent whose screen does not change is stuck (a hung command, a lost connection): every 10 s the last rows of each local working terminal are read; the lines that move
+  // by themselves (the spinner with its seconds, the status bar with CPU/RAM) are left out. The agent card says "stalled" once nothing else moved for bhote.stallSec (default 300 s).
+  watchScreens(cx) {
+    const sigs = (this.screenSig ??= {}), at = (this.screenAt ??= {});
+    let changed = false;
+    const live = new Set();
+    for (const a of agents() ?? []) {
+      if (a.status !== "working") { if (at[a.address]) { delete at[a.address]; delete sigs[a.address]; changed = true; } continue; }
+      live.add(a.address);
+      let sig = null;
+      try {
+        const head = terminalRows(a.address, 0, 1);
+        if (head) {
+          const from = Math.max(0, head.total - 60), got = terminalRows(a.address, from, Math.min(60, head.total));
+          if (got) sig = got.rows.map((r) => r.cells.map((c) => c.text || " ").join("").trimEnd())
+            .map((l) => l.replace(/\d+[hms]( \d+[hms])*/g, "T")).filter((l) => l && !/…\s*\(T|esc to interrupt|CTX|CPU|RAM|Usage|tokens|^\s*[✢✳✶✻✽·*]\s/.test(l)).join("\n");
+        }
+      } catch (_e) { sig = null; }
+      if (sig == null) continue;
+      if (sigs[a.address] !== sig) { sigs[a.address] = sig; at[a.address] = Date.now(); if (this.stalled?.[a.address]) changed = true; }
+    }
+    for (const k of Object.keys(at)) if (!live.has(k)) { delete at[k]; delete sigs[k]; }
+    const stalled = {};
+    let limit = 300;
+    try { limit = Number(shared("bhote.stallSec")) || 300; } catch (_e) { limit = 300; }
+    for (const k of Object.keys(at)) if (Date.now() - at[k] > limit * 1000) stalled[k] = Math.floor((Date.now() - at[k]) / 60000);
+    if (JSON.stringify(stalled) !== JSON.stringify(this.stalled ?? {})) { this.stalled = stalled; changed = true; }
+    if (changed) cx.notify();
+  }
+
   // The commit every agent's work stands on (git rev-parse HEAD in the folder its program works in, looked up again every 30 s): a pull request is found by it when the
   // agent pushed its local branch under another name (m1074 -> pricing/remove-support-extended).
   loadHeads(cx) {
@@ -3326,7 +3358,8 @@ export default class Bhote extends View {
         for (const a of mine) {
           const idle = a.status === "idle" && !this.isFinished(a);
           // the state is the colour of the card: working Claude orange, error (needs you) red, recently finished green, idle grey
-          const st = a.status === "working" ? { word: "working", color: "#d97757", bar: "#d97757" }
+          const st = a.status === "working" && this.stalled?.[a.address] != null ? { word: "stalled?", color: "#fbbf24", bar: "#fbbf24" }
+            : a.status === "working" ? { word: "working", color: "#d97757", bar: "#d97757" }
             : a.status === "blocked" ? { word: "needs you", color: t.blocked, bar: t.blocked }
             : this.isFinished(a) ? { word: "finished", color: t.ansi2 ?? t.done, bar: t.ansi2 ?? t.done } : { word: "idle", color: t.dim, bar: t.idle };
           rows.push(this.enterWrap(t, "agents", `a-${a.address}`, this.card(t, `a-${a.address}`, { dragId: s.id, dragMk: mk, agent: a, listen: this.listensTo(s), onListen: (cx) => this.toggleListen(cx, s), name: titled(s) ?? s.name, branch: s.branch, st, selected: a.focused, dim: idle, deploy: this.deployOf(s.branch, this.agentHead[a.address], s.name), testing: this.testOf(s.name), code: this.agentIdent(s, machine, remote, spaceList.indexOf(s) + 1, mine.indexOf(a) + 1, mine.indexOf(a)), finAge: this.finAge(a), monitor: this.monitorOf(a, machineOf(a)), dirty: this.agentDirty[a.address] ?? 0, ctx: this.agentCtx[a.address] ?? null, wf: this.agentWf[a.address] ?? null }), 84));
