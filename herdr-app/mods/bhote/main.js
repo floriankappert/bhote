@@ -265,7 +265,7 @@ function paxOf(slug, riders) {
 // reviewed, set to ready (at the latest PLANE_READY minutes before the departure), then CI runs once and it is merged.
 // Both come from the train's own setting (GET /api/admin/release-train: cut_hours, ready_hours), read now and then through the secret store (env imsread).
 let PLANE_CUT = 180, PLANE_READY = 60, planeCfgAt = 0;
-const MINUTE_MS = 60000, PLANE_CFG_EVERY_MS = 10 * MINUTE_MS, PLANE_CFG_RETRY_MS = MINUTE_MS;
+const MINUTE_MS = 60000, PLANE_CFG_EVERY_MS = MINUTE_MS, PLANE_CFG_RETRY_MS = MINUTE_MS;
 // the cut job runs a few minutes after its nominal time, so the time in a carrier branch is matched to a departure with some slack
 const CUT_LAG_MIN = 5, CARRIER_MATCH_MIN = 30;
 // leaving: a departure of the last LEAVING_MIN minutes with riders and no carrier yet; a carrier still open after its departure is late for LATE_MAX_MIN, then only its own state counts
@@ -277,14 +277,21 @@ const LAND_WATCH_SEC = 6 * 3600, DEPLOY_LIVE_SEC = 3 * 3600, NO_DEPLOY_AFTER_SEC
 const LAST_SLOT_GRACE_MS = 10 * MINUTE_MS;
 const PAX_MAX = 8;
 // pull requests into main that are no flight (neither a carrier train/... nor a hotfix)
-const NO_FLIGHT_BRANCH = /^(sync|dependabot)\//;
+const NO_FLIGHT_BRANCH = /^(sync|dependabot)\/|^train\/dev-/;
+// the develop guard opens a test pull request train/dev-<sha> per new develop head and closes it with its verdict: no carrier, no flight
+const NO_CARRIER_BRANCH = /^train\/(probe-|dev-)/;
+// the train's run record (GET /api/admin/release-train: run): last_result, departure_running, departure_since, cut_for; read with the config
+let planeRun = null;
+const DEPARTURE_STUCK_MIN = 15;   // a departure that runs longer than this is no sign of life (a tick can run for minutes and end without a word)
 async function loadPlaneConfig() {
   if (Date.now() - planeCfgAt < PLANE_CFG_EVERY_MS) return;
   planeCfgAt = Date.now();
   let c = null;
   try {
     const r = await exec("sh", ["-c", `PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; bhote env run imsread -- sh -c 'curl -s -m 15 -H "x-api-key: $IMS_PROD_API_KEY" https://ims-api.bilendo.de/api/admin/release-train'`], { timeout: 30000 });
-    c = JSON.parse(r.stdout)?.config;
+    const j = JSON.parse(r.stdout);
+    c = j?.config;
+    planeRun = j?.run ?? null;
   } catch (_e) { c = null; }
   if (c && c.cut_hours > 0) { PLANE_CUT = c.cut_hours * 60; PLANE_READY = (c.ready_hours ?? 1) * 60; }
   else planeCfgAt = Date.now() - PLANE_CFG_EVERY_MS + PLANE_CFG_RETRY_MS;
@@ -299,7 +306,7 @@ function carrierDeparture(car, all) {
 // The carrier among the open train/ pull requests: the cut one is the draft train/<cut time>-1; a red train is retried with more carriers (-2, -3: no drafts,
 // CI starts at once); probes (train/probe-<time>) are no carriers.
 function cutCarrier(prs) {
-  return prs.filter((x) => !/^train\/probe-/.test(x.headRefName))
+  return prs.filter((x) => !NO_CARRIER_BRANCH.test(x.headRefName))
     .sort((a, b) => (b.isDraft - a.isDraft) || (/-1$/.test(b.headRefName) - /-1$/.test(a.headRefName)) || a.number - b.number)[0] ?? null;
 }
 // Where a project's plane stands: draft | ready (no check yet) | under (CI runs) | failed | green (only the merge is missing) | leaving | cut (the cut is due) | next;
@@ -3759,11 +3766,11 @@ export default class Bhote extends View {
             const trainOn = postStages(p).some((l) => l.split(" (")[0] === "Train");
             const mainBr = p.deployBranches[p.deployBranches.length - 1] || "main";
             let carriers = [];
-            if (trainOn) try { carriers = JSON.parse((await cachedGh(["pr", "list", "-R", slug, "--state", "open", "--base", mainBr, "--search", "head:train/", "--limit", "5", "--json", "number,url,title,statusCheckRollup"])).stdout); } catch (_e) { /* no trip known */ }
+            if (trainOn) try { carriers = JSON.parse((await cachedGh(["pr", "list", "-R", slug, "--state", "open", "--base", mainBr, "--search", "head:train/", "--limit", "10", "--json", "number,url,title,statusCheckRollup,headRefName"])).stdout).filter((x) => !NO_CARRIER_BRANCH.test(x.headRefName)); } catch (_e) { /* no trip known */ }
             const heads = new Set();
             for (const q of list) {
               const merged = q.state === "MERGED" ? Math.floor(Date.parse(q.mergedAt) / 1000) : 0;
-              if (q.state === "CLOSED" || (merged && merged < since)) continue;
+              if (q.state === "CLOSED" || (merged && merged < since) || /^train\/dev-/.test(q.headRefName)) continue;   // (a develop guard test pull request is no pull request of the list)
               heads.add(q.headRefName);
               const checks = (q.statusCheckRollup ?? []).map(checkOf).filter((c) => this.checkKept(c));   // (PR_CHECKS_IGNORE: codecov/* is not a check of the pull request)
               this.observeChecks(p.title, checks);
@@ -4048,7 +4055,7 @@ export default class Bhote extends View {
     if (!list.length) { if (this.trains.length) { this.trains = []; cx.notify(); } if (this.projects.length) this.trainAt = Date.now(); return; }
     this.trainLoading = true;
     cx.spawn(async (cx) => {
-      { const was = PLANE_CUT; await loadPlaneConfig(); if (PLANE_CUT !== was) cx.notify(); }
+      { const was = PLANE_CUT + JSON.stringify(planeRun); await loadPlaneConfig(); if (PLANE_CUT + JSON.stringify(planeRun) !== was) cx.notify(); }
       try {
         await this.cfgPromise;
         const out = [];
@@ -4215,7 +4222,12 @@ export default class Bhote extends View {
     // past the cut; otherwise the time to the departure
     const slotState = (d, i) => {
       const toGo = hmin(d.dm);
+      // the departure job has run for a long time: it is no sign of life, so it may hang (the run record says when it began)
+      const since = planeRun?.departure_running ? Date.parse(planeRun.departure_since ?? "") : NaN;
+      if ((d === cd || d === leaving) && Number.isFinite(since) && Date.now() - since > DEPARTURE_STUCK_MIN * MINUTE_MS) return state("DEPARTURE STUCK?", AMB, null, `${hmin((Date.now() - since) / MINUTE_MS)}`);
       if (d === cd) {
+        // the departure died and the carrier stays: the next tick tries again (at most three tries)
+        if (planeRun?.last_result === "retrying" && kind !== "green") return state("RETRYING · NEXT TICK", AMB, null, toGo);
         // the departure time is reached and the carrier is not merged yet: the servers are at it now (the merge, then the build and the deploy on main)
         if (d.since < d.dm && d.since < LATE_MAX_MIN && kind !== "failed" && kind !== "under") return state(d.since < LEAVING_MIN ? "DEPARTING" : `LATE ${d.since} MIN`, AMB, null, `+${hmin(d.since)}`);
         if (kind === "draft") return state("BOARDING CLOSED", PUR, null, toGo);
@@ -4253,7 +4265,7 @@ export default class Bhote extends View {
     // a row: the time as split-flap tiles, the flight (an amber number: a hotfix), the small grey figure and the state; ring: a hollow dot (ready to depart)
     const line = (id, at, flight, { label, color, op, note }, { ring = false, open = "", pax = [], hot = false }) => {
       // what runs or does not fit blinks: a departing flight, a stopped one, a late one, boarding that did not close, a failed deploy
-      const blink = /^(DEPARTING|STOPPED|LATE|CUT OVERDUE|DEPLOY FAILED)/.test(label);
+      const blink = /^(DEPARTING|STOPPED|LATE|CUT OVERDUE|DEPLOY FAILED|RETRYING|DEPARTURE STUCK)/.test(label);
       const key = `${tr.project}-${id}`, isOpen = opened[key] === true, has = pax.length > 0;
       const rowEl = h_flex().id(id).px(10).h(28).gap(6).items_center().cursor_pointer()
         .border_b(1).border_color("#151922").hover((e) => e.bg("#0c1017")).on_click(this.guard(() => { if (open) this.open(open); }))
