@@ -5446,7 +5446,7 @@ export default class Bhote extends View {
       const key = `d|${deployKey(x)}`;
       const obj = objOf(this.projectOf(x.project), what);
       if (x.state === "failed") di.push({ kind: "failed", text, right: "failed", key, obj });
-      else if (x.state === "running" || x.state === "queued") { const e = this.runEstimate(x, "d"); di.push({ kind: "running", text, frac: e.frac, remain: e.remain, key, obj }); }
+      else if (x.state === "running" || x.state === "queued") { const e = this.runEstimate(x, "d"); di.push({ kind: "running", text, frac: e.frac, remain: e.remain, key, obj, run: x, title: what, meta: [x.project, x.label, clock(x.time)].filter(Boolean).join(" · ") }); }
       else if (x.state === "approval") di.push({ kind: "waiting", text, right: "approval", key, obj });
     }
     // what went live in the last four hours (every run, not only the newest of an environment) stays in view
@@ -5459,7 +5459,7 @@ export default class Bhote extends View {
       if (!g) { const c = { ...it, n: 1, fracs: it.frac != null ? [it.frac] : [] }; dg.set(k, c); dm.push(c); continue; }
       g.n += 1; if (it.frac != null) g.fracs.push(it.frac); if (it.remain != null) g.remain = Math.max(g.remain ?? 0, it.remain);
     }
-    for (const it of dm) { if (it.fracs.length) it.frac = it.fracs.reduce((a, b) => a + b, 0) / it.fracs.length; if (it.n > 1) it.text = `${it.text} ×${it.n}`; delete it.fracs; delete it.n; }
+    for (const it of dm) { if (it.fracs.length) it.frac = it.fracs.reduce((a, b) => a + b, 0) / it.fracs.length; if (it.n > 1) { it.text = `${it.text} ×${it.n}`; if (it.title) it.title = `${it.title} ×${it.n}`; } delete it.fracs; delete it.n; }
     specs.push({ id: "deploys", title: "Deployments", items: dm, fig: deploys.length ? (deploys[0].state === "ok" ? "deployed" : deploys[0].state) : "–", sub: "" });
     // tests
     const { shown } = this.testsShown();
@@ -5474,10 +5474,10 @@ export default class Bhote extends View {
         const e = this.runEstimate(x, "t");
         const g = runs.get(k);
         if (g) { g.n += 1; if (e.frac != null) g.fracs.push(e.frac); if (e.remain != null) g.remain = Math.max(g.remain ?? 0, e.remain); }
-        else { const it = { kind: "running", text, fracs: e.frac != null ? [e.frac] : [], remain: e.remain, n: 1, obj }; runs.set(k, it); ti.push(it); }
+        else { const it = { kind: "running", text, fracs: e.frac != null ? [e.frac] : [], remain: e.remain, n: 1, obj, run: x, title: x.label, meta: [x.project, x.branch ? `⎇ ${x.branch}` : "", clock(x.time)].filter(Boolean).join(" · ") }; runs.set(k, it); ti.push(it); }
       }
     }
-    for (const it of runs.values()) { it.frac = it.fracs.length ? it.fracs.reduce((a, b) => a + b, 0) / it.fracs.length : null; if (it.n > 1) it.text = `${it.text} ×${it.n}`; }
+    for (const it of runs.values()) { it.frac = it.fracs.length ? it.fracs.reduce((a, b) => a + b, 0) / it.fracs.length : null; if (it.n > 1) { it.text = `${it.text} ×${it.n}`; it.title = `${it.title} ×${it.n}`; } }
     specs.push({ id: "tests", title: "Tests", items: ti, fig: `${shown.filter((x) => x.state === "ok").length} passed`, sub: "" });
     // runbooks: a project's stages as circles (the section above still shows them all)
     const rb = this.runbookItems();
@@ -5525,7 +5525,27 @@ export default class Bhote extends View {
     const short = (sec) => (sec == null ? "" : sec < 60 ? "<1m" : sec < 3600 ? `${Math.round(sec / 60)}m` : `${Math.floor(sec / 3600)}h ${Math.round((sec % 3600) / 60)}m`);
     const track = red ? "#ffffff2e" : t.border;
     const segColor = (st) => (st === "failed" ? (red ? "#ffffff" : t.blocked) : st === "running" ? t.working : (t.ansi2 ?? t.done));
+    // a run that goes (a test run, a deployment) is laid out like the card of the Tests page: the round state badge, the title, what it belongs to and when, the bar,
+    // the jobs as chips; at the right the share and the time left. It has its own height (cardH), so the rails still find the row.
+    const cardH = (it) => (it.kind === "running" && it.run ? (it.run.jobs?.length ? 68 : 46) : 0);
+    const cardRow = (it, i) => {
+      const x = it.run, c = red ? "#fecdd3" : t.working;
+      const chips = x.jobs?.length ? h_flex().gap(4).flex_wrap().h(18).overflow_hidden().children(x.jobs.map((j) => { const jc = j.state === "failed" ? t.blocked : j.state === "ok" ? (t.ansi2 ?? t.done) : j.state === "canceled" ? t.dim : t.working;
+        return h_flex().gap(4).items_center().px(6).h(18).rounded(9).text_size(10.5).text_color(t.muted).bg(tint(jc, "1f", t.surface)).border(1).border_color(tint(jc, "55", t.border))
+          .child(j.state === "running" ? div().w(8).flex_none().text_size(9).text_color(WORK).frames(SPIN, 90) : div().w(6).h(6).rounded(3).flex_none().bg(jc)).child(j.label); })) : null;
+      return h_flex().id(`dash-${s.id}-${i}`).w_full().flex_none().gap(10).items_center().py(2)
+        .child(div().w(22).h(22).flex_none().flex().items_center().justify_center().rounded(11).bg(tint(c, "26", t.raised)).border(1).border_color(tint(c, "55", t.border)).child(this.stateIcon(t, x.state, c, 12)))
+        .child(v_flex().flex_1().min_w(0).gap(4)
+          .child(div().h(16).truncate().text_size(12).font_semibold().text_color(ink).child(it.title ?? it.text))
+          .child(div().h(14).truncate().text_size(11).text_color(faint).child(it.meta ?? ""))
+          .child(it.frac != null ? progress(t, it.frac, red ? "#ffffff" : t.working, "100%").bg(track) : div().w_full().h(4).rounded(2).bg(c).opacity(0.3))
+          .when(!!chips, (e) => e.child(chips)))
+        .child(v_flex().flex_none().items_end()
+          .child(div().text_size(11.5).font_semibold().text_color(c).child(it.frac != null ? `${Math.round(it.frac * 100)}%` : "…"))
+          .child(div().text_size(10.5).text_color(faint).child(it.remain != null ? left(it.remain) : "running")));
+    };
     const row = (it, i) => {
+      if (it.kind === "running" && it.run) return cardRow(it, i);
       const c = kindColor(it.kind);
       const pct = Math.max(0, Math.min(100, Math.round((it.frac ?? 0) * 100)));
       let bar = null;
@@ -5567,7 +5587,7 @@ export default class Bhote extends View {
     };
     // The tile in steps. Coming: 1. it opens (S), 2. it makes room for the items (P, the height of the items), 3. the items fade in (O). Going: 1. the items fade
     // out, 2. the room is taken back, 3. the tile closes (and fades) when nothing is left. A change of the items while it is open only moves P.
-    const rowH = (it) => (it.kind === "failed" && !red ? 2 : 0) + (it.kind === "running" ? (it.segs?.length ? 28 + (it.segNames ? 14 : 0) : it.frac != null ? 29 : 28) : 20);   // (the bar of `progress` is 5 px, the segments and the breathing bar 4; the captions of the segments 12 + 2)
+    const rowH = (it) => cardH(it) || (it.kind === "failed" && !red ? 2 : 0) + (it.kind === "running" ? (it.segs?.length ? 28 + (it.segNames ? 14 : 0) : it.frac != null ? 29 : 28) : 20);   // (the bar of `progress` is 5 px, the segments and the breathing bar 4; the captions of the segments 12 + 2)
     const wantP = has ? 4 + items.slice(0, cap).reduce((a, it) => a + rowH(it), 0) + 4 * (Math.min(items.length, cap) - 1) + (items.length > cap ? 18 : 0) : 0;
     const dt = Math.min(100, now - st.at);
     st.at = now;
@@ -5610,28 +5630,8 @@ export default class Bhote extends View {
         .child(div().italic().font_family("Helvetica Neue").text_size(12.5).text_color(t.dim).child(line)));
   }
 
-  // The runs that go or failed, as the cards of the Tests and Deployments pages (the layout is the better one: title, project and time, the bar with the share and the
-  // time left, the jobs as chips): tests, then deployments, five at most each.
-  dashRuns(t) {
-    const since = Date.now() / 1000 - DASH_RECENT_S;
-    const act = (x) => x.state === "running" || x.state === "queued" || x.state === "approval";
-    const tests = this.testsShown().shown.filter((x) => act(x) || x.state === "failed");
-    const deps = this.stackDeploys(this.deploysAll().filter((x) => act(x) || (x.state === "failed" && x.time >= since)));
-    const out = [];
-    for (const [label, rows, kind, pre] of [["Tests", tests, "t", "dt"], ["Deployments", deps, "d", "dd"]]) {
-      if (!rows.length) continue;
-      const running = rows.filter((x) => x.state === "running" || x.state === "queued").length, failed = rows.filter((x) => x.state === "failed").length;
-      out.push(div().flex_none().pt(6).child(this.head(t, `${label} · ${rows.length}`, h_flex().gap(6).items_center()
-        .when(running > 0, (el) => el.child(div().text_color(t.working).child(`${running} running`)))
-        .when(failed > 0, (el) => el.child(div().px(5).rounded(8).bg("#a8162e").text_color("#ffffff").child(`✗ ${failed}`))), true)));
-      rows.slice(0, 5).forEach((x, i) => out.push(this.monitorCard(t, `${pre}-${i}`, x, kind, false)));
-      if (rows.length > 5) out.push(div().px(15).pb(4).text_size(11).text_color(t.dim).child(`+${rows.length - 5} more in the pages`));
-    }
-    return out;
-  }
-
   dashboardView(t) {
-    const built = this.dashSpecs(t).filter((s) => s.id !== "tests" && s.id !== "deploys").map((s) => ({ ...s, items: s.items.filter((i) => i.kind === "failed" || i.kind === "running") })).map((s, n) => ({ ...this.dashTile(t, s), n }));   // (only what runs and what failed)
+    const built = this.dashSpecs(t).map((s) => ({ ...s, items: s.items.filter((i) => i.kind === "failed" || i.kind === "running") })).map((s, n) => ({ ...this.dashTile(t, s), n }));   // (only what runs and what failed)
     // The order: what is on fire first (red, then running, waiting, recent), and the tiles that hold the same object (a pull request in Pull requests, Deployments and
     // Runbooks) next to each other, in the way a change goes (pull requests, deployments, tests, runbooks), so that their rail does not run past a tile that has nothing to
     // do with it. A group goes where its most urgent tile would; equal ones keep the order they always had.
@@ -5845,10 +5845,9 @@ export default class Bhote extends View {
     const list = this.right();
     const topicsHead = this.topicsHead(t);
     const tiles = dashShut ? null : this.dashboardView(t);
-    const runs = dashShut ? [] : this.dashRuns(t);
     return v_flex().id("home-root").size_full().bg(t.chrome)
       .child(this.tabBar(t))
-      .child(dashHead).children(dashShut ? [] : [...(tiles ? [tiles] : []), ...runs, ...(!tiles && !runs.length ? [this.dashIdle(t)] : [])]).child(topicsHead).children(this.adding ? [this.addRow(t)] : [])
+      .child(dashHead).children(dashShut ? [] : [tiles ?? this.dashIdle(t)]).child(topicsHead).children(this.adding ? [this.addRow(t)] : [])
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar().children(list))
       .children([this.stashDock(t), ...(srvTile ? [srvTile] : []), this.settingsDock(t)]);   // (the servers' mini panel: at the foot, above Settings)
   }
