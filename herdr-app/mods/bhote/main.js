@@ -288,13 +288,65 @@ async function loadPlaneConfig() {
   planeCfgAt = Date.now();
   let c = null;
   try {
-    const r = await exec("sh", ["-c", `PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; bhote env run imsread -- sh -c 'curl -s -m 15 -H "x-api-key: $IMS_PROD_API_KEY" https://ims-api.bilendo.de/api/admin/release-train'`], { timeout: 30000 });
+    const r = await exec("sh", ["-c", `PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; bhote env run imsread -- curl -s -m 15 --variable %IMS_PROD_API_KEY --expand-header 'x-api-key: {{IMS_PROD_API_KEY}}' https://ims-api.bilendo.de/api/admin/release-train`], { timeout: 30000 });
     const j = JSON.parse(r.stdout);
     c = j?.config;
     planeRun = j?.run ?? null;
   } catch (_e) { c = null; }
   if (c && c.cut_hours > 0) { PLANE_CUT = c.cut_hours * 60; PLANE_READY = (c.ready_hours ?? 1) * 60; }
   else planeCfgAt = Date.now() - PLANE_CFG_EVERY_MS + PLANE_CFG_RETRY_MS;
+}
+// The release board of the IMS: one read-only route that says where the train stands (clock, carrier with its CI jobs, the departure job, the flights, the develop guard,
+// the heartbeat of the train agent). It is polled as often as it asks (poll_after) with its ETag (304 = unchanged). While it answers, the panel takes the states from it
+// and only the passengers from GitHub; when it does not (not for 3 polls), everything comes from GitHub and the run record as before.
+const BOARD_URL = "https://ims-api.bilendo.de/api/admin/release-train/board";
+let boardNow = null, boardEtag = "", boardAt = 0, boardTried = 0;
+const boardFresh = () => !!boardNow && Date.now() - boardAt < 3 * (boardNow.poll_after ?? 30) * 1000;
+async function loadBoard() {
+  if (Date.now() - boardTried < (boardNow?.poll_after ?? 30) * 1000) return;
+  boardTried = Date.now();
+  const inm = /^(W\/)?"[0-9A-Za-z_-]+"$/.test(boardEtag) ? ` -H 'If-None-Match: ${boardEtag}'` : "";
+  try {
+    const r = await exec("sh", ["-c", `PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; bhote env run imsread -- curl -s -m 15 -i --variable %IMS_PROD_API_KEY --expand-header 'x-api-key: {{IMS_PROD_API_KEY}}'${inm} ${BOARD_URL}`], { timeout: 30000 });   // (curl itself puts the key into the header: no nested sh, which the secret broker does not allow)
+    const cut = /\r?\n\r?\n/.exec(r.stdout), head = cut ? r.stdout.slice(0, cut.index) : r.stdout, body = cut ? r.stdout.slice(cut.index + cut[0].length) : "";
+    const code = Number(/^HTTP\/\S+ (\d+)/.exec(head)?.[1] ?? 0);
+    if (code === 304 && boardNow) { boardAt = Date.now(); return; }
+    if (code !== 200) return;
+    const b = JSON.parse(body);
+    if (!b || typeof b !== "object" || !b.clock) return;
+    boardNow = b; boardAt = Date.now(); boardEtag = /^etag:\s*(.+?)\s*$/mi.exec(head)?.[1] ?? "";
+    // the cut and the ready time come from the clock (minutes before the departure), the departure job from the run
+    const nx = Date.parse(b.clock.next_departure), cs = Date.parse(b.clock.cut_starts_at), rd = Date.parse(b.clock.ready_at);
+    if (nx > cs && nx > rd) { PLANE_CUT = Math.round((nx - cs) / MINUTE_MS); PLANE_READY = Math.round((nx - rd) / MINUTE_MS); }
+    const d = b.departure ?? {};
+    planeRun = { departure_running: !!d.running, departure_since: d.since ?? null, last_result: d.last_result ?? null, last_result_text: d.last_result_text ?? null };
+  } catch (_e) { /* the next poll asks again; the old way takes over when this stays away */ }
+}
+// the CI of the board's carrier as checks (the shape of checkOf): its jobs, and a placeholder where the server says more is to come or it is red
+function boardChecks(ci) {
+  const st = { success: "ok", running: "running", failed: "failed" };
+  const cks = (ci?.jobs ?? []).map((j) => ({ name: j.name, url: "", started: secOf(j.started_at), ended: 0, workflow: "", state: st[j.status] ?? "running" }));
+  const extra = (name, state) => cks.push({ name, url: "", started: 0, ended: 0, workflow: "", state });
+  if (ci?.state === "pending" && !cks.some((c) => c.state === "running")) extra("pending", "running");   // (every job it lists is through, but not all are there yet)
+  if (ci?.state === "red" && !cks.some((c) => c.state === "failed")) extra("red", "failed");
+  return cks;
+}
+// a flight of the board is shown unless it is the retry of a carrier that was cancelled (train/…-2, -3: the same flight tried again)
+const boardFlightShown = (f) => f.state !== "boarding" && !(f.state === "cancelled" && f.kind !== "hotfix" && Number(/-(\d+)$/.exec(f.branch ?? "")?.[1] ?? 1) > 1);
+// A flight of the board as a row of the panel; g is what GitHub knows of it (passengers, url, a failed deploy), pax the kept passengers.
+function boardFlight(f, g, slug, pax) {
+  const at = secOf(f.at), hot = f.kind === "hotfix", known = !!g || hot || !!pax[f.pr];
+  const base = g ?? { number: f.pr, url: `https://github.com/${slug}/pull/${f.pr}`, branch: f.branch, riders: hot ? [{ number: f.pr, title: f.title ?? "", author: "" }] : (pax[f.pr] ?? []), failed: "" };
+  return { ...base, at, hot, state: f.state, ridersKnown: known,
+    landed: f.state === "arrived" && f.minutes != null ? at + f.minutes * 60 : 0, min: f.state === "arrived" ? (f.minutes ?? 0) : null,
+    none: f.state === "cancelled", failed: f.state === "departing" ? (g?.failed ?? "") : "" };
+}
+// The develop guard of the board as a row under the departures: under test, red (with the suspects) or green (the last proven head).
+function boardGuard(g) {
+  if (g?.test) return { kind: "test", sha: String(g.test.sha ?? "").slice(0, 7), at: secOf(g.test.since) };
+  if (g?.red) return { kind: "red", sha: String(g.red.sha ?? "").slice(0, 7), text: g.red.text ?? "" };
+  if (g?.proven) return { kind: "green", sha: String(g.proven).slice(0, 7) };
+  return null;
 }
 // The departure a carrier belongs to: its branch carries the cut time (UTC, train/YYYYMMDD-HHMM-n), the departure is PLANE_CUT minutes after it.
 function carrierDeparture(car, all) {
@@ -4055,7 +4107,7 @@ export default class Bhote extends View {
     if (!list.length) { if (this.trains.length) { this.trains = []; cx.notify(); } if (this.projects.length) this.trainAt = Date.now(); return; }
     this.trainLoading = true;
     cx.spawn(async (cx) => {
-      { const was = PLANE_CUT + JSON.stringify(planeRun); await loadPlaneConfig(); if (PLANE_CUT + JSON.stringify(planeRun) !== was) cx.notify(); }
+      { const was = PLANE_CUT + JSON.stringify(planeRun) + boardEtag; await loadBoard(); if (!boardFresh()) await loadPlaneConfig(); if (PLANE_CUT + JSON.stringify(planeRun) + boardEtag !== was) cx.notify(); }
       try {
         await this.cfgPromise;
         const out = [];
@@ -4068,22 +4120,33 @@ export default class Bhote extends View {
             .map((c) => { const n = /^Merge pull request #(\d+) from [^/]+\/(?!sync\/)/.exec(c.m[0]); return n ? { number: Number(n[1]), title: (c.m.slice(1).find((x) => x.trim()) ?? "").trim(), author: c.a ?? "" } : null; }).filter(Boolean).reverse();
           let car = null, riders = [], later = [], last = null;
           const arrived = [];
+          const bd = boardFresh() && /\/ims$/i.test(slug) ? boardNow : null;   // (the board speaks for the IMS train; GitHub is the fallback)
           try { car = cutCarrier(await gh(["pr", "list", "-R", slug, "--state", "open", "--base", mainBr, "--search", "head:train/", "--limit", "10", "--json", "number,url,title,statusCheckRollup,isDraft,headRefName"])); } catch (_e) { /* no trip known */ }
           // the develop guard tests a new develop head with a test pull request train/dev-<sha> (label develop-guard): open = develop is under test (no verdict is on GitHub yet)
           let guard = null;
-          try { const g0 = (await gh(["pr", "list", "-R", slug, "--state", "open", "--label", "develop-guard", "--limit", "1", "--json", "number,headRefName,createdAt"]))[0]; const gm = /^train\/dev-([0-9a-f]+)/.exec(g0?.headRefName ?? ""); if (gm) guard = { number: g0.number, sha: gm[1].slice(0, 7), at: secOf(g0.createdAt) }; } catch (_e) { /* no guard known */ }
+          try { const g0 = (await gh(["pr", "list", "-R", slug, "--state", "open", "--label", "develop-guard", "--limit", "1", "--json", "number,headRefName,createdAt"]))[0]; const gm = /^train\/dev-([0-9a-f]+)/.exec(g0?.headRefName ?? ""); if (gm) guard = { kind: "test", number: g0.number, sha: gm[1].slice(0, 7), at: secOf(g0.createdAt) }; } catch (_e) { /* no guard known */ }
+          if (bd) guard = boardGuard(bd.guard);
           // with a carrier the riders are what the cut took along (main..carrier); the rest of develop flies with the next plane
           try {
-            riders = await ridersOf(mainBr, car?.headRefName ?? "develop");
-            if (car) { const on = new Set(riders.map((r) => r.number)); later = (await ridersOf(mainBr, "develop")).filter((r) => !on.has(r.number)); }
+            const carBranch = bd ? bd.carrier?.branch : car?.headRefName;
+            riders = await ridersOf(mainBr, carBranch ?? "develop");
+            if (carBranch) { const on = new Set(riders.map((r) => r.number)); later = (await ridersOf(mainBr, "develop")).filter((r) => !on.has(r.number)); }
           } catch (_e) { /* develop not known: no riders shown */ }
-          try {
-            await this.trainFlights(slug, mainBr, gh, ridersOf, arrived);
-            arrived.sort((a, b) => b.at - a.at);
-            last = arrived[0] ?? null;
-          } catch (_e) { /* the last trip is not known */ }
+          // GitHub knows the passengers and a failed deploy; with the board, the flights and their states are the board's
+          try { await this.trainFlights(slug, mainBr, gh, ridersOf, arrived, bd ? new Set(bd.flights.filter((f) => f.state !== "departing").map((f) => f.pr)) : null); } catch (_e) { /* the last trip is not known */ }
+          if (bd) {
+            const byNo = new Map(arrived.map((a) => [a.number, a]));
+            const shown = bd.flights.filter(boardFlightShown).map((f) => boardFlight(f, byNo.get(f.pr), slug, this.trainLastKept ??= {}));
+            arrived.length = 0; arrived.push(...shown);
+          }
+          arrived.sort((a, b) => b.at - a.at);
+          last = arrived[0] ?? null;
           const cks = car ? (car.statusCheckRollup ?? []).map(checkOf).filter((c) => this.checkKept(c)) : [];
-          out.push({ project: p.title, slug, riders, later, last, arrived, guard, carrier: car ? { number: car.number, url: car.url, title: car.title, branch: car.headRefName, draft: !!car.isDraft, checks: cks } : null });
+          const bc = bd?.carrier;
+          const carrier = bd ? (bc ? { number: bc.pr, url: `https://github.com/${slug}/pull/${bc.pr}`, title: bc.title, branch: bc.branch, draft: bc.state === "draft", checks: boardChecks(bc.ci) } : null)
+            : car ? { number: car.number, url: car.url, title: car.title, branch: car.headRefName, draft: !!car.isDraft, checks: cks } : null;
+          const stale = bd ? [bd.github?.stale === true && "GITHUB", bd.agent?.stale === true && "AGENT"].filter(Boolean) : [];   // (agent.stale null = it never reported: no sign)
+          out.push({ project: p.title, slug, riders, later, last, arrived, guard, stale, carrier });
         }
         this.trainAt = Date.now();
         if (JSON.stringify(out) !== JSON.stringify(this.trains)) { this.trains = out; cx.notify(); }
@@ -4094,7 +4157,7 @@ export default class Bhote extends View {
 
   // The flights that went, pushed onto flights: the newest carriers and hotfixes merged into main (a hotfix is a pull request merged straight into main, "Send it
   // now", and carries itself). A carrier's passengers are the pull requests between the two parents of its merge commit; both they and a landing are kept, they do not change.
-  async trainFlights(slug, mainBr, gh, ridersOf, flights) {
+  async trainFlights(slug, mainBr, gh, ridersOf, flights, skipLanding) {
     const pax = (this.trainLastKept ??= {}), landings = (this.trainLandKept ??= {});
     const mps = (await gh(["pr", "list", "-R", slug, "--state", "merged", "--base", mainBr, "--limit", "12", "--json", "number,url,mergedAt,mergeCommit,headRefName,title,author"]))
       .filter((x) => !NO_FLIGHT_BRANCH.test(x.headRefName)).slice(0, 6);
@@ -4106,7 +4169,7 @@ export default class Bhote extends View {
         if (par.length >= 2) pax[mp.number] = await ridersOf(par[0], par[1]);
       }
       let failed = "";
-      if (!landings[mp.number] && oid && Date.now() / 1000 - merged < LAND_WATCH_SEC) {
+      if (!landings[mp.number] && oid && !skipLanding?.has(mp.number) && Date.now() / 1000 - merged < LAND_WATCH_SEC) {   // (the board already says where it landed)
         try {
           const f = flightLanding(await gh(["api", `repos/${slug}/commits/${oid}/status`, "--jq", "[.statuses[]|{n:.context,s:.state,t:.updated_at}]"]), merged);
           failed = f.failed;
@@ -4227,7 +4290,9 @@ export default class Bhote extends View {
       const toGo = hmin(d.dm);
       // the departure job has run for a long time: it is no sign of life, so it may hang (the run record says when it began)
       const since = planeRun?.departure_running ? Date.parse(planeRun.departure_since ?? "") : NaN;
-      if ((d === cd || d === leaving) && Number.isFinite(since) && Date.now() - since > DEPARTURE_STUCK_MIN * MINUTE_MS) return state("DEPARTURE STUCK?", AMB, null, `${hmin((Date.now() - since) / MINUTE_MS)}`);
+      // (no sign of life from the agent counts as much as a long run: the board's heartbeat is stale while the departure is said to run)
+      const hung = Number.isFinite(since) && Date.now() - since > DEPARTURE_STUCK_MIN * MINUTE_MS || (!!planeRun?.departure_running && boardFresh() && boardNow?.agent?.stale === true);
+      if ((d === cd || d === leaving) && hung) return state("DEPARTURE STUCK?", AMB, null, Number.isFinite(since) ? `${hmin((Date.now() - since) / MINUTE_MS)}` : "");
       if (d === cd) {
         // the departure died and the carrier stays: the next tick tries again (at most three tries)
         if (planeRun?.last_result === "retrying" && kind !== "green") return state("RETRYING · NEXT TICK", AMB, null, toGo);
@@ -4250,12 +4315,15 @@ export default class Bhote extends View {
     // a flight that went, as the first row of the departures or among the arrivals: arrived once its frontend and backend deploys are through (min), cancelled when it
     // deployed nothing (none). On the departures it is departing while the servers still build and deploy it; the arrivals tell an empty flight (no passengers).
     const flownState = (f, arrivals) => {
-      const live = !arrivals && Date.now() / 1000 - f.at < DEPLOY_LIVE_SEC && f.min == null && !f.failed;
-      const empty = arrivals && !f.riders.length;
+      // under way: the board says so (state departing); without a board: merged a short while ago and not landed
+      const flying = f.state ? f.state === "departing" : Date.now() / 1000 - f.at < DEPLOY_LIVE_SEC && f.min == null && !f.failed;
+      const live = !arrivals && flying && f.min == null && !f.failed;
+      const empty = arrivals && !f.riders.length && f.ridersKnown !== false;   // (a flight whose passengers are not known is not called empty)
       const note = f.landed ? clockOf(f.landed) : arrivals ? shortAgo(f.at) : live ? `+${hmin((Date.now() / 1000 - f.at) / 60)}` : clockOf(f.at);
       if (f.none) return state("CANCELLED", t.muted, FADED, note);
       if (f.min != null) return state(`ARRIVED (${empty ? "EMPTY · " : ""}${f.min} MIN)`, empty ? t.muted : GRN, empty ? FADED : null, note);
       if (f.failed) return state("DEPLOY FAILED", t.blocked, null, note);
+      if (arrivals && f.state === "departing") return state("DEPARTING", AMB, null, `+${hmin((Date.now() / 1000 - f.at) / 60)}`);
       if (arrivals) return empty ? state("ARRIVED (EMPTY)", t.muted, FADED, note) : state("ARRIVED", GRN, null, note);
       return live ? state("DEPARTING", AMB, null, note) : state("DEPARTED", GRN, FADED, note);
     };
@@ -4315,6 +4383,7 @@ export default class Bhote extends View {
     const sign = h_flex().id(`rt-bh-${tr.project}`).flex_none().px(12).pt(4).pb(2).gap(8).items_center()
       .child(div().w(24).h(24).flex_none().flex().items_center().justify_center().rounded(5).bg(YEL).border(1).border_color("#111").child(svg(arrivals ? "mods/bhote/plane-land.svg" : "mods/bhote/plane.svg").size(16).text_color("#111")))
       .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().text_color(t.foreground).child(arrivals ? "Arrivals" : "Departures"))
+      .when(!!tr.stale?.length, (e) => e.child(div().flex_none().text_size(9).font_family(mono).text_color(AMB).child(`STALE · ${tr.stale.join(" + ")}`)))   // (the board says its copy of GitHub or the agent's heartbeat is old)
       .child(h_flex().id(`rt-tab-${tr.project}`).flex_none().gap(6).items_center().px(4).h(26).rounded(6).cursor_pointer()
         .hover((e) => e.bg(t.hover))
         .on_click(this.guard((_e, cx) => { try { setShared("bhote.planeView", arrivals ? "departures" : "arrivals"); } catch (_e2) { /* not kept */ } cx.notify(); }))
@@ -4323,10 +4392,12 @@ export default class Bhote extends View {
         .child(div().text_size(12).font_semibold().text_color(t.dim).child(arrivals ? "Departures" : "Arrivals")));
     // under the board: the develop guard is testing a new develop head (it is no flight; its test pull request is hidden everywhere else)
     const g = tr.guard;
+    const gk = g?.kind ?? "test", gcol = gk === "red" ? t.blocked : gk === "green" ? GRN : BLU;
     const guardEl = !g ? null : h_flex().id(`rt-guard-${tr.project}`).flex_none().mx(12).mb(4).gap(6).items_center().h(16)
-      .child(div().w(10).flex_none().text_size(10).text_color(BLU).frames(SPIN, 90))
-      .child(div().flex_1().min_w(0).truncate().text_size(9.5).font_family(mono).text_color(t.dim).child(`DEVELOP UNDER TEST @${g.sha}`))
-      .child(div().flex_none().text_size(9.5).font_family(mono).text_color(t.dim).child(hmin((Date.now() / 1000 - g.at) / 60)));
+      .child(gk === "test" ? div().w(10).flex_none().text_size(10).text_color(gcol).frames(SPIN, 90) : div().w(10).flex_none().text_size(9.5).text_color(gcol).child(gk === "red" ? "✗" : "✓"))
+      .child(div().flex_1().min_w(0).truncate().text_size(9.5).font_family(mono).text_color(gk === "red" ? t.blocked : t.dim)
+        .child(gk === "test" ? `DEVELOP UNDER TEST @${g.sha}` : gk === "red" ? `DEVELOP RED @${g.sha}${g.text ? " · " + g.text : ""}` : `DEVELOP GREEN @${g.sha}`))
+      .when(gk === "test" && !!g.at, (e) => e.child(div().flex_none().text_size(9.5).font_family(mono).text_color(t.dim).child(hmin((Date.now() / 1000 - g.at) / 60))));
     return guardEl ? [sign, boardEl, guardEl] : [sign, boardEl];
   }
 
