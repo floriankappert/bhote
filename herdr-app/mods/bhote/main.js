@@ -272,7 +272,7 @@ const CUT_LAG_MIN = 5, CARRIER_MATCH_MIN = 30;
 const LEAVING_MIN = 10, LATE_MAX_MIN = 180, CUT_OVERDUE_MIN = 10;
 // a merged flight is watched for its landing for LAND_WATCH_SEC and shown as departing for DEPLOY_LIVE_SEC; a green pipeline without any deploy job only counts as
 // "nothing to deploy" after NO_DEPLOY_AFTER_SEC (right after the merge the deploy jobs may not have reported yet)
-const LAND_WATCH_SEC = 6 * 3600, DEPLOY_LIVE_SEC = 3 * 3600, NO_DEPLOY_AFTER_SEC = 600;
+const LAND_WATCH_SEC = 24 * 3600, DEPLOY_LIVE_SEC = 3 * 3600, NO_DEPLOY_AFTER_SEC = 600;
 // the slot of the last flight: a departure time that its carrier was merged at most LAST_SLOT_GRACE_MS after
 const LAST_SLOT_GRACE_MS = 10 * MINUTE_MS;
 const PAX_MAX = 8;
@@ -336,10 +336,11 @@ const boardFlightShown = (f) => f.state !== "boarding" && !(f.state === "cancell
 // A flight of the board as a row of the panel; g is what GitHub knows of it (passengers, url, a failed deploy), pax the kept passengers.
 function boardFlight(f, g, slug, pax) {
   const at = secOf(f.at), hot = f.kind === "hotfix", known = !!g || hot || !!pax[f.pr];
+  const landedOn = !!g && (g.min != null || g.none);   // (GitHub knows it: all deploys through, or nothing to deploy at all)
   const base = g ?? { number: f.pr, url: `https://github.com/${slug}/pull/${f.pr}`, branch: f.branch, riders: hot ? [{ number: f.pr, title: f.title ?? "", author: "" }] : (pax[f.pr] ?? []), failed: "" };
-  return { ...base, at, hot, state: f.state, ridersKnown: known,
-    landed: f.state === "arrived" && f.minutes != null ? at + f.minutes * 60 : 0, min: f.state === "arrived" ? (f.minutes ?? 0) : null,
-    none: f.state === "cancelled", failed: f.state === "departing" ? (g?.failed ?? "") : "" };
+  if (landedOn) return { ...base, at, hot, state: g.none ? "cancelled" : "arrived", ridersKnown: known, landed: g.landed ?? 0, min: g.min ?? null, none: !!g.none, failed: "" };
+  // GitHub does not know yet (or cannot be read): the board's kind of state; no minutes then (the board's are not the flight's)
+  return { ...base, at, hot, state: f.state, ridersKnown: known, landed: 0, min: null, none: f.state === "cancelled", failed: f.state === "departing" ? (g?.failed ?? "") : "" };
 }
 // The develop guard of the board as a row under the departures: under test, red (with the suspects) or green (the last proven head).
 function boardGuard(g) {
@@ -4132,8 +4133,8 @@ export default class Bhote extends View {
             riders = await ridersOf(mainBr, carBranch ?? "develop");
             if (carBranch) { const on = new Set(riders.map((r) => r.number)); later = (await ridersOf(mainBr, "develop")).filter((r) => !on.has(r.number)); }
           } catch (_e) { /* develop not known: no riders shown */ }
-          // GitHub knows the passengers and a failed deploy; with the board, the flights and their states are the board's
-          try { await this.trainFlights(slug, mainBr, gh, ridersOf, arrived, bd ? new Set(bd.flights.filter((f) => f.state !== "departing").map((f) => f.pr)) : null); } catch (_e) { /* the last trip is not known */ }
+          // GitHub knows the passengers and where a flight landed (every deploy job through; the board's minutes stop earlier and, for a carrier, count from the cut); the board decides the rest
+          try { await this.trainFlights(slug, mainBr, gh, ridersOf, arrived); } catch (_e) { /* the last trip is not known */ }
           if (bd) {
             const byNo = new Map(arrived.map((a) => [a.number, a]));
             const shown = bd.flights.filter(boardFlightShown).map((f) => boardFlight(f, byNo.get(f.pr), slug, this.trainLastKept ??= {}));
@@ -4323,6 +4324,7 @@ export default class Bhote extends View {
       if (f.none) return state("CANCELLED", t.muted, FADED, note);
       if (f.min != null) return state(`ARRIVED (${empty ? "EMPTY · " : ""}${f.min} MIN)`, empty ? t.muted : GRN, empty ? FADED : null, note);
       if (f.failed) return state("DEPLOY FAILED", t.blocked, null, note);
+      if (f.state === "arrived") return empty ? state("ARRIVED (EMPTY)", t.muted, FADED, note) : state("ARRIVED", GRN, null, note);   // (the board says it landed, GitHub has no minutes)
       if (arrivals && f.state === "departing") return state("DEPARTING", AMB, null, `+${hmin((Date.now() / 1000 - f.at) / 60)}`);
       if (arrivals) return empty ? state("ARRIVED (EMPTY)", t.muted, FADED, note) : state("ARRIVED", GRN, null, note);
       return live ? state("DEPARTING", AMB, null, note) : state("DEPARTED", GRN, FADED, note);
