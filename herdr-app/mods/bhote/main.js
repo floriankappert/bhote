@@ -4396,19 +4396,30 @@ export default class Bhote extends View {
       const total = cs.reduce((a, c) => a + (c.lines ?? 0), 0);
       const fmt = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
       const hov = cs.find((c) => `${id}-${c.number}` === this.crateHover);
-      const crate = (c) => {
-        const k = `${id}-${c.number}`, s = Math.sqrt(c.lines ?? 150), w = Math.round(Math.max(20, Math.min(64, 14 + s * 1.7))), h = Math.round(Math.max(16, Math.min(38, 10 + s * 0.95)));
-        const jumbo = (c.lines ?? 0) >= 800, on = this.crateHover === k;
-        return div().id(k).relative().w(w).h(h).flex_none().rounded(3).cursor_pointer().overflow_hidden()
+      // The sizes double: a class is half the volume of the next (1x1, 1x2, 2x2, 2x4, 4x4 units; the hold is four units high, so 4x4 is the jumbo and bigger pull requests
+      // are jumbos too). Packages of one width are stacked in a column up to four units high: four small ones, two of 1x2, two of 2x2 ...
+      const U = 10, HOLD = 4, classOf = (c) => Math.max(0, Math.min(4, Math.floor(Math.log2(Math.max(1, c.lines ?? 100) / 20))));
+      const unitsOf = (k) => [2 ** Math.floor(k / 2), 2 ** Math.ceil(k / 2)];
+      const crate = (c, k) => {
+        const key = `${id}-${c.number}`, [wu, hu] = unitsOf(k), w = wu * U, h = hu * U, jumbo = k >= 4, on = this.crateHover === key;
+        return div().id(key).relative().w(w).h(h).flex_none().rounded(2).cursor_pointer().overflow_hidden()
           .bg(on ? "#8a6430" : jumbo ? "#6a4a1c" : "#5b4220").border(1).border_color(on ? YEL : jumbo ? "#b27a2e" : "#8a6430")
-          .on_hover((hh, cx) => { if (hh) this.crateHover = k; else if (this.crateHover === k) this.crateHover = null; cx.notify(); })
+          .on_hover((hh, cx) => { if (hh) this.crateHover = key; else if (this.crateHover === key) this.crateHover = null; cx.notify(); })
           .on_click(this.guard(() => { if (c.url) this.open(c.url); }))
-          .when(w >= 34, (e) => e.child(div().absolute().left(Math.round(w / 3)).top(0).w(2).h(h).bg("#00000033")).child(div().absolute().left(Math.round(w * 2 / 3)).top(0).w(2).h(h).bg("#00000033")))
-          .child(div().absolute().inset_0().flex().items_center().justify_center().text_size(9).font_family(mono).text_color("#f3e3c3").when(w >= 30, (e) => e.child(c.num)));
+          .when(w >= 20, (e) => e.child(div().absolute().left(Math.round(w / 3)).top(0).w(2).h(h).bg("#00000033")).child(div().absolute().left(Math.round(w * 2 / 3)).top(0).w(2).h(h).bg("#00000033")))
+          .child(div().absolute().inset_0().flex().items_center().justify_center().text_size(9).font_family(mono).text_color("#f3e3c3").when(w >= 40, (e) => e.child(c.num)));
       };
+      const columns = [];
+      for (const c of cs) {
+        const k = classOf(c), [wu, hu] = unitsOf(k), col = columns[columns.length - 1];
+        if (col && col.wu === wu && col.used + hu <= HOLD) { col.items.push([c, k]); col.used += hu; }
+        else columns.push({ wu, used: hu, items: [[c, k]] });
+      }
+      // the first of a column lies on the floor, the next ones on top of it
+      const cols = columns.map((col) => v_flex().flex_none().justify_end().h(HOLD * U).children(col.items.map(([c, k]) => crate(c, k)).reverse()));
       return v_flex().flex_none().gap(3).px(10).pt(6).pb(5).bg("#080b10")
-        .child(h_flex().gap(3).items_end().flex_wrap().px(8).pt(5).pb(0).min_h(30).rounded(12).bg("#0b0f15").border(1).border_color("#232831").border_b(3).border_color("#232831")
-          .children(cs.map(crate))
+        .child(h_flex().gap(3).items_end().flex_wrap().px(8).pt(5).pb(0).min_h(HOLD * U + 8).rounded(12).bg("#0b0f15").border(1).border_color("#232831").border_b(3).border_color("#232831")
+          .children(cols)
           .when(more > 0, (e) => e.child(div().flex_none().pb(2).text_size(9.5).font_family(mono).text_color(t.dim).child(`+${more}`))))
         .child(div().h(14).truncate().text_size(9.5).font_family(mono).text_color(t.muted)
           .child(hov ? `${hov.num} ${hov.title}${hov.author ? ` · ${hov.author}` : ""}${hov.lines != null ? ` · ${fmt(hov.lines)} lines` : ""}`
