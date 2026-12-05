@@ -278,8 +278,8 @@ async function withSizes(slug, riders, gh) {
 }
 // The cargo of a flight: its pull requests as packages, the small ones first and the big ones at the tail (a package without a known size counts as a medium one).
 function cargoOf(slug, riders) {
-  return [...riders].map((r) => ({ number: r.number, num: `#${r.number}`, title: noPrefix(r.title), author: r.author, lines: r.lines ?? null, url: `https://github.com/${slug}/pull/${r.number}` }))
-    .sort((a, b) => (a.lines ?? 150) - (b.lines ?? 150) || a.number - b.number).slice(0, 18);
+  return [...riders].map((r) => ({ number: r.number, num: `#${r.number}`, title: noPrefix(r.title), author: r.author, lines: r.lines ?? null, minutes: r.minutes ?? null, size_class: r.size_class ?? null, url: `https://github.com/${slug}/pull/${r.number}` }))
+    .sort((a, b) => (a.size_class ?? 9) - (b.size_class ?? 9) || (a.lines ?? 150) - (b.lines ?? 150) || a.number - b.number).slice(0, 18);
 }
 // The passengers of a flight as rows: at most PAX_MAX pull requests ({ num: "#123", text, right: author, url }), then a line for the rest.
 function paxOf(slug, riders) {
@@ -360,10 +360,16 @@ function boardChecks(ci) {
 // a flight of the board is shown unless it is the retry of a carrier that was cancelled (train/…-2, -3: the same flight tried again)
 const boardFlightShown = (f) => f.state !== "boarding" && !(f.state === "cancelled" && f.kind !== "hotfix" && Number(/-(\d+)$/.exec(f.branch ?? "")?.[1] ?? 1) > 1);
 // A flight of the board as a row of the panel; g is what GitHub knows of it (passengers, url, a failed deploy), pax the kept passengers.
+const ridersOfRoute = (f) => (f.riders ?? []).map((r) => ({ number: r.pr, title: r.title ?? "", author: r.author ?? "", lines: r.lines ?? null, files: r.files ?? null, minutes: r.load?.minutes ?? null, size_class: r.size_class ?? null }));
 function boardFlight(f, g, slug, pax) {
   const at = secOf(f.at), hot = f.kind === "hotfix", known = !!g || hot || !!pax[f.pr];
   const landedOn = !!g && (g.min != null || g.none);   // (GitHub knows it: all deploys through, or nothing to deploy at all)
-  const base = g ?? { number: f.pr, url: `https://github.com/${slug}/pull/${f.pr}`, branch: f.branch, riders: hot ? [{ number: f.pr, title: f.title ?? "", author: "" }] : (pax[f.pr] ?? []), failed: "" };
+  const fr = ridersOfRoute(f);
+  const base0 = g ?? { number: f.pr, url: `https://github.com/${slug}/pull/${f.pr}`, branch: f.branch, riders: hot ? [{ number: f.pr, title: f.title ?? "", author: "" }] : (pax[f.pr] ?? []), failed: "" };
+  const base = fr.length ? { ...base0, riders: fr } : base0;
+  // the board now knows where a flight landed (last deploy job) and why one was cancelled: it wins over GitHub
+  if (f.landed_at && f.state === "arrived") return { ...base, at, hot, state: "arrived", ridersKnown: true, landed: secOf(f.landed_at), min: f.minutes ?? g?.min ?? null, none: false, failed: "" };
+  if (f.state === "cancelled" && f.cancel_reason) return { ...base, at, hot, state: "cancelled", ridersKnown: true, landed: 0, min: null, none: true, failed: "" };
   if (landedOn) return { ...base, at, hot, state: g.none ? "cancelled" : "arrived", ridersKnown: known, landed: g.landed ?? 0, min: g.min ?? null, none: !!g.none, failed: "" };
   // GitHub does not know yet (or cannot be read): the board's kind of state; no minutes then (the board's are not the flight's)
   return { ...base, at, hot, state: f.state, ridersKnown: known, landed: 0, min: null, none: f.state === "cancelled", failed: f.state === "departing" ? (g?.failed ?? "") : "" };
@@ -4394,11 +4400,12 @@ export default class Bhote extends View {
     const hold = (id, riders) => {
       const cs = cargoOf(tr.slug, riders), more = riders.length - cs.length;
       const total = cs.reduce((a, c) => a + (c.lines ?? 0), 0);
+      const mins = cs.reduce((a, c) => a + (c.minutes ?? 0), 0), minKnown = cs.length > 0 && cs.every((c) => c.minutes != null);
       const fmt = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
       const hov = cs.find((c) => `${id}-${c.number}` === this.crateHover);
       // The sizes double: a class is half the volume of the next (1x1, 1x2, 2x2, 2x4, 4x4 units; the hold is four units high, so 4x4 is the jumbo and bigger pull requests
       // are jumbos too). Packages of one width are stacked in a column up to four units high: four small ones, two of 1x2, two of 2x2 ...
-      const U = 10, HOLD = 4, classOf = (c) => Math.max(0, Math.min(4, Math.floor(Math.log2(Math.max(1, c.lines ?? 100) / 20))));
+      const U = 10, HOLD = 4, classOf = (c) => c.size_class != null ? Math.max(0, Math.min(4, c.size_class)) : Math.max(0, Math.min(4, Math.floor(Math.log2(Math.max(1, c.lines ?? 100) / 20))));
       const unitsOf = (k) => [2 ** Math.floor(k / 2), 2 ** Math.ceil(k / 2)];
       // the look of a shipping container: greyish steel in a few muted colours by size, vertical corrugation, a darker frame at the top and the bottom and the corner posts
       const STEEL = [["#59616b", "#7b8590"], ["#4f6676", "#74899a"], ["#566a5c", "#7a917f"], ["#6e5f55", "#92827a"], ["#646a74", "#8d95a1"]];
@@ -4427,8 +4434,8 @@ export default class Bhote extends View {
           .children(cols)
           .when(more > 0, (e) => e.child(div().flex_none().pb(2).text_size(9.5).font_family(mono).text_color(t.dim).child(`+${more}`))))
         .child(div().h(14).truncate().text_size(9.5).font_family(mono).text_color(t.muted)
-          .child(hov ? `${hov.num} ${hov.title}${hov.author ? ` · ${hov.author}` : ""}${hov.lines != null ? ` · ${fmt(hov.lines)} lines` : ""}`
-            : `${riders.length} package${riders.length === 1 ? "" : "s"}${total ? ` · ${fmt(total)} lines` : ""} · small to big`));
+          .child(hov ? `${hov.num} ${hov.title}${hov.author ? ` · ${hov.author}` : ""}${hov.minutes != null ? ` · ${hov.minutes} min load` : ""}${hov.lines != null ? ` · ${fmt(hov.lines)} lines` : ""}`
+            : `${riders.length} package${riders.length === 1 ? "" : "s"}${minKnown ? ` · ${mins} / 75 min` : total ? ` · ${fmt(total)} lines` : ""} · small to big`));
     };
     // a departure's passengers: the riders fly with the carrier's or the leaving departure; the open slot takes the rest of develop (all riders while there is no carrier)
     const paxFor = (d) => d === cd || d === leaving ? tr.riders : d === openSlot ? (car ? later : tr.riders) : [];
