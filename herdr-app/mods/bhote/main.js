@@ -4400,14 +4400,19 @@ export default class Bhote extends View {
       // are jumbos too). Packages of one width are stacked in a column up to four units high: four small ones, two of 1x2, two of 2x2 ...
       const U = 10, HOLD = 4, classOf = (c) => Math.max(0, Math.min(4, Math.floor(Math.log2(Math.max(1, c.lines ?? 100) / 20))));
       const unitsOf = (k) => [2 ** Math.floor(k / 2), 2 ** Math.ceil(k / 2)];
+      // the look of a shipping container: greyish steel in a few muted colours by size, vertical corrugation, a darker frame at the top and the bottom and the corner posts
+      const STEEL = [["#59616b", "#7b8590"], ["#4f6676", "#74899a"], ["#566a5c", "#7a917f"], ["#6e5f55", "#92827a"], ["#646a74", "#8d95a1"]];
       const crate = (c, k) => {
-        const key = `${id}-${c.number}`, [wu, hu] = unitsOf(k), w = wu * U, h = hu * U, jumbo = k >= 4, on = this.crateHover === key;
+        const key = `${id}-${c.number}`, [wu, hu] = unitsOf(k), w = wu * U, h = hu * U, on = this.crateHover === key, [fill, edge] = STEEL[k] ?? STEEL[0];
+        const ribs = Math.max(0, Math.floor((w - 6) / 4));
         return div().id(key).relative().w(w).h(h).flex_none().rounded(2).cursor_pointer().overflow_hidden()
-          .bg(on ? "#8a6430" : jumbo ? "#6a4a1c" : "#5b4220").border(1).border_color(on ? YEL : jumbo ? "#b27a2e" : "#8a6430")
+          .bg(fill).border(1).border_color(on ? YEL : edge)
           .on_hover((hh, cx) => { if (hh) this.crateHover = key; else if (this.crateHover === key) this.crateHover = null; cx.notify(); })
           .on_click(this.guard(() => { if (c.url) this.open(c.url); }))
-          .when(w >= 20, (e) => e.child(div().absolute().left(Math.round(w / 3)).top(0).w(2).h(h).bg("#00000033")).child(div().absolute().left(Math.round(w * 2 / 3)).top(0).w(2).h(h).bg("#00000033")))
-          .child(div().absolute().inset_0().flex().items_center().justify_center().text_size(9).font_family(mono).text_color("#f3e3c3").when(w >= 40, (e) => e.child(c.num)));
+          .children(Array.from({ length: ribs }, (_x, i) => div().absolute().left(4 + i * 4).top(3).w(1).h(h - 6).bg("#00000030")))
+          .child(div().absolute().left(0).top(0).w(w).h(2).bg("#0000003d")).child(div().absolute().left(0).bottom(0).w(w).h(2).bg("#0000003d"))
+          .child(div().absolute().left(0).top(0).w(2).h(h).bg("#0000002a")).child(div().absolute().right(0).top(0).w(2).h(h).bg("#0000002a"))
+          .when(w >= 40, (e) => e.child(div().absolute().inset_0().flex().items_center().justify_center().child(div().px(3).rounded(2).bg("#1b2027cc").text_size(9).font_family(mono).text_color("#dde3ea").child(c.num))));
       };
       const columns = [];
       for (const c of cs) {
