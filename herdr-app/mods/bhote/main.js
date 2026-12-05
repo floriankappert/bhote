@@ -454,6 +454,10 @@ function runbookPhases(stages) {
   });
 }
 
+// the pages of the right panel: the dashboard and the ones the dropdown of its header opens ("deploys" stays, marked deprecated)
+const TABS = ["home", "topics", "prs", "deploys", "tests", "runbooks", "servers", "env"];
+const PAGE_LABEL = { topics: "Tasks", prs: "Pull requests", tests: "Tests", runbooks: "Runbooks", servers: "Servers", env: "Secrets", deploys: "Deploys (deprecated)" };
+const PAGE_ORDER = ["topics", "prs", "tests", "runbooks", "servers", "env", "deploys"];
 const DASH_GUTTER = 28;   // (the left edge of a dashboard tile that hangs on a rail: room for the rails that tie the tiles of one object together; the others stay at 10)
 
 // The object a dashboard row is about, to connect the tiles that hold the same one: a project and the number of its pull request ("IMS|1817"), or null.
@@ -767,7 +771,6 @@ export default class Bhote extends View {
     if (props()?.menu) { this.menu = props().menu; return; }   // the Options popup: a list of items, nothing to load
     this.side = props()?.side === "left" ? "left" : "right";
     // the tab that is open (the overview of four tiles, or the tab of a tile): kept in the shared state, so a reload does not throw it away
-    const TABS = ["home", "topics", "prs", "deploys", "tests", "runbooks", "servers", "env"];
     try { this.tab = TABS.includes(props()?.tab) ? props().tab : TABS.includes(shared("bhote.tab")) ? shared("bhote.tab") : "home"; } catch (_e) { this.tab = "home"; }   // (props.tab: a view that opens on a tab, for a check)
     // How bhote names this machine and the others (HOST_LABEL, MACHINE_LABELS in its config): a task is started on an agent by those names.
     this.hostLabel = window()?.platform === "macos" ? "Mac" : "local";
@@ -1779,7 +1782,8 @@ export default class Bhote extends View {
       if (cx) cx.notify();
       return;
     }
-    if (it.type === "srcfilter") { try { setShared("bhote.srcFilter", it.value); } catch (_e) { /* not remembered */ } }
+    if (it.type === "tab") { try { setShared("bhote.tab", it.id); } catch (_e) { /* not remembered */ } }
+    else if (it.type === "srcfilter") { try { setShared("bhote.srcFilter", it.value); } catch (_e) { /* not remembered */ } }
     else if (it.type === "url") exec("open", [it.url]).catch(() => {});
     else if (it.type === "status") { this.markPending([it.id], { status: it.status }); exec("bhote", [it.status, it.id], { timeout: 30000 }).catch(() => {}); }
     else if (it.type === "create") exec("bhote", ["add", it.title, "-d", it.desc, "-s", "next"], { timeout: 30000 }).catch(() => {});
@@ -4546,23 +4550,28 @@ export default class Bhote extends View {
     return rows;
   }
 
-  // The tab bar of the right panel: Tasks, Deployments, Tests; a monitor's tab shows what runs (orange) and what failed (red).
-  tabBar(t, cx) {
-    const prList = this.prs.filter((x) => !x.merged).map((x) => ({ state: x.checks.some((c) => c.state === "failed") ? "failed" : x.checks.some((c) => c.state === "running") ? "running" : "ok" }));
-    const tabs = [["home", "Overview", null], ["topics", "Tasks", null], ["prs", "PRs", prList], ["deploys", "Deploys", this.deploysAll()], ["tests", "Tests", this.testsShown().shown], ["runbooks", "Runbooks", null], ["servers", "Servers", null], ["env", "Secrets", null]];
-    // Index-card tabs: each has a background and a border, they sit on the divider line; the lit one is the panel's own colour and
-    // has no line under it, so it is open towards the page below.
+  // The header of the right panel: the Dashboard and, next to it, a dropdown with the other pages (Tasks, PRs, Tests ...); the one that is
+  // open is lit, the dropdown shows its name. A page that failed (a red PR, a red test run) shows its count in the dropdown's list.
+  tabBar(t) {
+    const failed = (xs) => xs.filter((x) => x.state === "failed").length;
+    const prList = this.prs.filter((x) => !x.merged).map((x) => ({ state: x.checks.some((c) => c.state === "failed") ? "failed" : "ok" }));
+    const counts = { prs: failed(prList), tests: failed(this.testsShown().shown), deploys: failed(this.deploysAll()) };
+    const page = this.tab !== "home";
+    const card = (id, on, first) => h_flex().id(id).gap(5).px(9).h(on ? 26 : 24).rounded_tl_md().rounded_tr_md().items_center().text_size(11.5).cursor_pointer()
+      .border_t(1).border_r(1).when(!on, (el) => el.border_b(1)).border_l(first ? 1 : 0).border_color(t.border)
+      .bg(on ? t.chrome : t.surface).text_color(on ? t.foreground : t.muted).hover((x) => x.bg(on ? t.chrome : t.hover));
+    const failTotal = (counts.prs || 0) + (counts.tests || 0) + (counts.deploys || 0);
     return h_flex().flex_none().items_end().pt(8)
-      .children([div().w(8).h(1).border_b(1).border_color(t.border), ...tabs.map(([id, label, list], i) => {
-        const on = this.tab === id;
-        const failed = list ? list.filter((x) => x.state === "failed").length : 0;
-        return h_flex().id(`tab-${id}`).gap(4).px(id === "home" ? 8 : 7).h(on ? 26 : 24).rounded_tl_md().rounded_tr_md().items_center().text_size(11)
-          .border_t(1).border_r(1).when(!on, (el) => el.border_b(1)).border_l(i === 0 ? 1 : 0).border_color(t.border)
-          .bg(on ? t.chrome : t.surface).text_color(on ? t.foreground : t.muted).hover((x) => x.bg(on ? t.chrome : t.hover))
-          .on_click((_e, cx) => this.setTab(cx, id))
-          .child(id === "home" ? svg("mods/bhote/layout-dashboard.svg").size(14).flex_none() : label)   // (the overview is an icon: Lucide layout-dashboard; no running counts on the tabs, they only took room)
-          .when(failed > 0, (el) => el.child(div().px(4).rounded(8).text_size(10).bg("#a8162e").text_color("#ffffff").child(String(failed))));
-      }), div().flex_1().h(1).border_b(1).border_color(t.border)]);   // (the divider continues to the right of the last tab)
+      .children([div().w(8).h(1).border_b(1).border_color(t.border),
+        card("tab-home", !page, true).on_click((_e, cx) => this.setTab(cx, "home")).child(svg("mods/bhote/layout-dashboard.svg").size(14).flex_none()).child("Dashboard"),
+        card("tab-pages", page, false)
+          .on_mouse_down("left", (e) => { this.anchor = this.anchorOf(e); })
+          .on_click(this.guard(() => this.openMenu([{ type: "head", label: "Pages" }, ...PAGE_ORDER.map((id) => ({ type: "tab", id, check: this.tab === id, dim: false,
+            label: PAGE_LABEL[id] + (counts[id] ? ` · ${counts[id]} failed` : "") }))], this.anchor, { placement: "below-left", width: 220 })))
+          .child(div().child(page ? PAGE_LABEL[this.tab].replace(" (deprecated)", "") : "More"))
+          .child(svg("mods/bhote/chevron-down.svg").size(12).text_color(t.dim))
+          .when(!page && failTotal > 0, (el) => el.child(div().px(4).rounded(8).text_size(10).bg("#a8162e").text_color("#ffffff").child(String(failTotal)))),
+        div().flex_1().h(1).border_b(1).border_color(t.border)]);   // (the divider continues to the right)
   }
 
   // The project a run belongs to: runs are named after worktrees ("IMS-wt1", "IMS (wt2)"); they belong to the project of that name.
@@ -5637,6 +5646,103 @@ export default class Bhote extends View {
     return out;
   }
 
+  // --- the dashboard: what is going on, as lists and no tiles: pull requests, CircleCI flows by project and environment, the Release plane, runbooks ---
+
+  // A caption on the divider with a count and, if it has one, a link to the page of the section.
+  dashCaption(t, text, count, page) {
+    return div().flex_none().pt(8).child(this.dividerCaption(t, text, [
+      ...(page ? [div().id(`dc-${page}`).flex_none().text_size(10.5).text_color(t.dim).cursor_pointer().hover((e) => e.text_color(t.foreground)).on_click((_e, cx) => this.setTab(cx, page)).child("all ›")] : []),
+      ...(count != null ? [this.countTag(t, count)] : [])]));
+  }
+
+  // The open pull requests with their checks: red first, then the ones that run, then the rest; the page "Pull requests" has the whole list.
+  dashPrs(t) {
+    const open = this.prs.filter((x) => x.kind === "pr" && !x.merged);
+    const rank = (x) => (x.checks.some((c) => c.state === "failed") ? 0 : x.checks.some((c) => c.state === "running") ? 1 : 2);
+    const list = [...open].sort((a, b) => rank(a) - rank(b) || (b.updated || 0) - (a.updated || 0));
+    const cap = 6;
+    const rows = [this.dashCaption(t, "Pull requests", open.length, "prs")];
+    if (!open.length) { rows.push(div().px(15).py(6).text_size(12).text_color(t.dim).child(this.prLoading || !this.prAt ? "Asking GitHub …" : "No open pull requests")); return rows; }
+    this.enterBegin("dashprs", list.slice(0, cap).map((x) => `${x.project}|${x.number}`));
+    list.slice(0, cap).forEach((x, i) => rows.push(this.enterWrap(t, "dashprs", `${x.project}|${x.number}`, this.prCard(t, `dpr-${i}`, x), 120)));
+    if (list.length > cap) rows.push(div().id("dpr-more").px(15).py(4).text_size(11).text_color(t.dim).cursor_pointer().hover((e) => e.text_color(t.foreground)).on_click((_e, cx) => this.setTab(cx, "prs")).child(`${list.length - cap} more ›`));
+    return rows;
+  }
+
+  // The CircleCI flows by project: for each project that has a flow under way or one from the last hours, all its environments (the deploy branches:
+  // Staging, Production ...), each with what runs there now or what ran last.
+  ciFlows(t) {
+    const rows = this.deploysAll(), since = Date.now() / 1000 - DASH_RECENT_S;
+    const colorOf = (st) => (st === "failed" ? t.blocked : st === "running" || st === "queued" ? t.working : st === "approval" ? t.ansi3 : st === "ok" ? t.done : t.dim);
+    const projects = [];
+    for (const p of this.projects) {
+      if (!p.ci || !p.deployBranches?.length || this.deployOff.has(p.title)) continue;
+      const mine = rows.filter((x) => this.projectOf(x.project) === p.title);
+      const envs = p.deployBranches.map((br, i) => {
+        const rs = mine.filter((x) => { let bi = p.deployBranches.indexOf(x.branch); if (bi < 0 && x.src === "d") bi = 0; return bi === i; });
+        return { name: p.stages?.[i] ?? "Deploy", live: rs.filter((x) => DEPLOY_OPEN.has(x.state)), last: rs.find((x) => !DEPLOY_OPEN.has(x.state)) ?? null };
+      });
+      const active = envs.some((e) => e.live.length), recent = envs.some((e) => e.last && e.last.time >= since);
+      if (active || recent) projects.push({ p, envs, active, newest: Math.max(0, ...envs.flatMap((e) => [...e.live, e.last].filter(Boolean).map((x) => x.time))) });
+    }
+    projects.sort((a, b) => b.active - a.active || b.newest - a.newest);
+    const rowsOut = [this.dashCaption(t, "CircleCI", projects.filter((x) => x.active).length ? `${projects.filter((x) => x.active).length} running` : null, null)];
+    if (!projects.length) { rowsOut.push(div().px(15).py(6).text_size(12).text_color(t.dim).child(this.prAt ? "No flow under way or from the last hours" : "Reading CircleCI …")); return rowsOut; }
+    for (const { p, envs, active } of projects.slice(0, 6)) {
+      rowsOut.push(h_flex().px(12).pt(8).pb(3).gap(6).items_center().text_size(11).text_color(t.muted)
+        .child(div().w(6).h(6).rounded(3).flex_none().bg(envs.some((e) => e.last?.state === "failed" || e.live.some((x) => x.state === "failed")) ? t.blocked : active ? t.working : t.dim))
+        .child(div().flex_1().min_w(0).truncate().font_semibold().child(p.title)));
+      envs.forEach((e, i) => {
+        const x = e.live[0] ?? e.last;
+        const st = x ? (e.live.length ? (e.live.some((q) => q.state === "approval") ? "approval" : e.live.some((q) => q.state === "running") ? "running" : e.live[0].state) : x.state) : null;
+        const bar = e.live.length ? this.runsBar(e.live, "d") : null;
+        const what = x ? this.whatOf(x).text || x.label : "no run seen";
+        const note = e.live.length ? (e.live.length > 1 ? `${e.live.length} jobs` : st === "approval" ? "needs approval" : st === "queued" || st === "waiting" ? "waiting" : "running") : x ? ago(x.time) : "";
+        rowsOut.push(h_flex().id(`ci-${p.id}-${i}`).gap(8).items_center().mx(8).mb(3).pl(10).pr(8).py(5).rounded(8).bg(t.surface).border(1).border_color(e.live.length ? t.working : t.border)
+          .when(!!x?.url, (el) => el.cursor_pointer().hover((q) => q.bg(t.raised)).on_click(this.guard(() => this.open(x.url))))
+          .child(st ? this.stateIcon(t, st, colorOf(st), 14) : div().w(14).h(14).flex_none().rounded(7).border(1).border_color(t.dim))
+          .child(div().w(70).flex_none().truncate().text_size(12).text_color(t.foreground).child(e.name))
+          .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(x ? t.muted : t.dim).child(what))
+          .when(!!bar, (el) => el.child(div().flex_none().w(46).h(4).rounded(2).bg(t.border).child(div().h(4).rounded(2).bg(t.working).w(Math.max(3, Math.round(46 * (bar.frac ?? 0)))))))
+          .child(div().flex_none().text_size(11).text_color(e.live.length ? colorOf(st) : t.dim).child(note)));
+      });
+    }
+    return rowsOut;
+  }
+
+  // The Release plane from the IMS board route (the left panel's widget shows the same as an airport board): the clock, the carrier with its CI, the guard
+  // and the last flights.
+  dashPlane(t) {
+    const rows = [this.dashCaption(t, "Release plane", null, null)];
+    const b = boardFresh() ? boardNow : null;
+    if (!b) { rows.push(div().px(15).py(6).text_size(12).text_color(t.dim).child("The board route has not answered yet")); return rows; }
+    const hmOf = (iso) => { const n = Date.parse(iso ?? ""); return Number.isFinite(n) ? clockOf(Math.floor(n / 1000)) : "–"; };
+    const line = (icon, text, right, color) => h_flex().gap(8).items_center().px(15).py(3).text_size(12)
+      .child(icon).child(div().flex_1().min_w(0).truncate().text_color(color ?? t.foreground).child(text)).child(div().flex_none().text_size(11).text_color(t.dim).child(right ?? ""));
+    const dot = (c) => div().w(8).h(8).rounded(4).flex_none().bg(c);
+    const ci = b.carrier?.ci?.state;
+    rows.push(line(dot(t.dim), `Next departure ${hmOf(b.clock?.next_departure)}`, b.clock?.phase ? String(b.clock.phase).replace(/_/g, " ") : ""));
+    if (b.carrier) {
+      const bad = (b.carrier.ci?.jobs ?? []).filter((j) => j.status === "failed").map((j) => j.name);
+      rows.push(line(dot(ci === "red" ? t.blocked : ci === "green" ? (t.ansi2 ?? t.done) : ci === "pending" ? t.working : t.dim), `#${b.carrier.pr} ${b.carrier.title ?? ""}`,
+        ci === "red" ? `${bad.length || ""} failed` : ci === "pending" ? "CI running" : ci === "green" ? "CI green" : b.carrier.state ?? "", ci === "red" ? t.blocked : t.foreground));
+    }
+    if (b.departure?.running) rows.push(line(dot(t.working), "Departure runs", b.departure.since ? ago(Date.parse(b.departure.since) / 1000) : ""));
+    if (b.agent?.stale) rows.push(line(dot(t.ansi3), "No sign of life from the train agent", "stale", t.ansi3));
+    const g = boardGuard(b.guard);
+    if (g) rows.push(line(dot(g.kind === "red" ? t.blocked : g.kind === "test" ? t.working : (t.ansi2 ?? t.done)), `Develop guard · ${g.kind === "test" ? "under test" : g.kind === "red" ? "red" : "green"} @${g.sha}`, ""));
+    for (const f of (b.flights ?? []).filter(boardFlightShown).slice(0, 3)) {
+      const c = f.state === "arrived" ? (t.ansi2 ?? t.done) : f.state === "cancelled" ? t.dim : t.working;
+      rows.push(line(dot(c), `#${f.pr} ${f.title ?? ""}`, `${f.state}${f.at ? ` · ${ago(Date.parse(f.at) / 1000)}` : ""}`, f.state === "cancelled" ? t.dim : t.foreground));
+    }
+    return rows;
+  }
+
+  dashboardPage(t) {
+    const rb = this.runbookItems();
+    return [...this.dashPrs(t), ...this.ciFlows(t), ...this.dashPlane(t), ...(rb.length ? this.runbooksPage(t) : [])];
+  }
+
   // The Tasks section's head (in the Tasks tab): its caption on a divider with "select all" as a link, with a pick the Actions button, the total count at the
   // right end, the plus that adds a task and (on the overview) the button that folds the tiles above.
   topicsHead(t) {
@@ -5792,17 +5898,9 @@ export default class Bhote extends View {
 
   homeView(t) {
     const srvTile = this.serverTile(t);
-    // the Dashboard section: its tiles are small while nothing happens and grow with what happens (the caption folds the whole section)
-    let dashShut = false;
-    try { dashShut = shared("bhote.dashShut") === true; } catch (_e) { dashShut = false; }
-    const dashHead = this.sectionHead(t, "dash-head", "Dashboard", dashShut, this.guard((_e, cx) => { setShared("bhote.dashShut", !dashShut); cx.notify(); }));
-    const list = this.right();
-    const topicsHead = this.topicsHead(t);
-    const tiles = this.dashboardView(t);
     return v_flex().id("home-root").size_full().bg(t.chrome)
-      .child(this.tabBar(t))   // (the tabs are there on the overview, too: its button is the lit one)
-      .child(dashHead).children(dashShut ? [] : [tiles ?? this.dashIdle(t)]).child(topicsHead).children(this.adding ? [this.addRow(t)] : [])
-      .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar().children(list))
+      .child(this.tabBar(t))
+      .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar().children(this.dashboardPage(t)))
       .children([this.stashDock(t), ...(srvTile ? [srvTile] : []), this.settingsDock(t)]);   // (the servers' mini panel: at the foot, above Settings)
   }
 
@@ -6000,6 +6098,11 @@ export default class Bhote extends View {
     if (this.efMode !== undefined) return this.envFormView();
     if (this.menu) return this.menuView();
     this.syncConfig(_cx);
+    if (this.side === "right") {   // (a page picked in the dropdown popup arrives through the shared state)
+      let st = null;
+      try { st = shared("bhote.tab"); } catch (_e) { st = null; }
+      if (TABS.includes(st) && st !== this.tab) { this.tab = st; if (st === "env") this.loadEnv(_cx, true); }
+    }
     if (this.side === "right" && this.showId()) return this.showView();
     if (this.side === "right" && this.tab === "home") return this.homeView(theme());
     const t = theme();
