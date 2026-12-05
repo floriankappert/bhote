@@ -1768,7 +1768,8 @@ export default class Bhote extends View {
       : h_flex().id(`mi-${i}`).gap(9).items_center().px(10).py(6).rounded(5).text_color(it.dim ? t.dim : it.danger ? t.blocked : t.foreground)
         .when(!it.dim, (el) => el.cursor_pointer().hover((e) => e.bg(t.hover)).on_click((_e, cx) => this.runItem(it, cx)))
         .when(it.check !== undefined, (el) => el.child(checkbox(t, !!it.check)))
-        .child(div().flex_1().min_w(0).truncate().child(it.label))));
+        .child(div().flex_1().min_w(0).truncate().when(!!it.on, (el) => el.font_semibold()).child(it.label))
+        .when(it.badge > 0, (el) => el.child(div().flex_none().px(6).rounded(8).text_size(10.5).bg("#a8162e").text_color("#ffffff").child(String(it.badge))))));
   }
 
   // What an item does; the popup closes after it (a started exec keeps running).
@@ -4575,8 +4576,7 @@ export default class Bhote extends View {
       .child(h_flex().id("tab-pages").gap(5).items_center().px(9).py(3).rounded(6).cursor_pointer().text_size(12)
         .bg(page ? t.selected : t.raised).border(1).border_color(page ? t.accent : t.border).text_color(page ? t.foreground : t.muted).hover((x) => x.bg(t.hover))
         .on_mouse_down("left", (e) => { this.anchor = this.anchorOf(e); })
-        .on_click(this.guard(() => this.openMenu([{ type: "head", label: "Pages" }, ...PAGE_ORDER.map((id) => ({ type: "tab", id, check: this.tab === id, danger: !!counts[id],
-          label: PAGE_LABEL[id] + (counts[id] ? ` · ${counts[id]} ${id === "prs" || id === "runbooks" ? "red" : "failed"}` : "") }))], this.anchor, { placement: "below-right", width: 230 })))
+        .on_click(this.guard(() => this.openMenu([{ type: "head", label: "Pages" }, ...PAGE_ORDER.map((id) => ({ type: "tab", id, on: this.tab === id, badge: counts[id], label: PAGE_LABEL[id] }))], this.anchor, { placement: "below-right", width: 230 })))
         .child(div().child(page ? PAGE_LABEL[this.tab].replace(" (deprecated)", "") : "More"))
         .child(svg("mods/bhote/chevron-down.svg").size(12).text_color(t.dim))
         .when(total > 0, (el) => el.child(badge(total))));
