@@ -5467,7 +5467,7 @@ export default class Bhote extends View {
     const runs = new Map();   // the runs of one project and suite that go on at once (on one machine) are one row, with how many
     for (const x of shown) {
       const text = `${x.project} · ${x.label}`;
-      const num = /#(\d+)\b/.exec(String(x.label ?? ""))?.[1] ?? /^#(\d+)\b/.exec(String(x.prTitle ?? ""))?.[1] ?? (x.branch ? this.prs.find((q) => q.kind === "pr" && q.branch === x.branch && q.number > 0 && this.projectOf(q.project) === this.projectOf(x.project))?.number : null), obj = num ? objOf(this.projectOf(x.project), `#${num}`) : null;   // (a run of a pull request hangs on the same object as its card)
+      const num = /#(\d+)\b/.exec(String(x.label ?? ""))?.[1] ?? /^#(\d+)\b/.exec(String(x.prTitle ?? ""))?.[1] ?? ((x.branch || (spaces().find((q) => norm(q.name) === norm(x.project))?.branch ?? "")) ? this.prs.find((q) => q.kind === "pr" && q.branch === (x.branch || spaces().find((w) => norm(w.name) === norm(x.project))?.branch) && q.number > 0 && this.projectOf(q.project) === this.projectOf(x.project))?.number : null), obj = num ? objOf(this.projectOf(x.project), `#${num}`) : null;   // (a run of a pull request hangs on the same object as its card)
       if (x.state === "failed") ti.push({ kind: "failed", text, right: stamp(x.time), obj });
       else if (x.state === "running" || x.state === "queued") {
         const k = `${x.machine ?? ""}|${text}`;
