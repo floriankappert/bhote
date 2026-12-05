@@ -147,6 +147,13 @@ function ago(sec) {
   return `${Math.floor(d / 86400)}d ago`;
 }
 
+// when something happened: the clock time, and how long ago ("07:42 · 2h ago"); from the day before on the date too
+function stamp(sec) {
+  if (!sec) return "";
+  const x = new Date(sec * 1000), day = Date.now() / 1000 - sec > 20 * 3600 ? `${x.getDate()}.${x.getMonth() + 1}. ` : "";
+  return `${day}${clockOf(sec)} · ${ago(sec)}`;
+}
+
 function clock(sec) {
   const t = new Date(sec * 1000), n = new Date();
   const hm = `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
@@ -4436,7 +4443,9 @@ export default class Bhote extends View {
           .when(pr.number > 0, (el) => el.child(div().flex_none().text_color(t.dim).child(`#${pr.number}`)))
           .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(pr.title))
           .child(this.optionsBtn(t, `op-${id}`, items)))
-        .child(div().truncate().text_size(11).text_color(t.muted).child(`⎇ ${pr.branch} · ${pr.project}`))
+        .child(h_flex().gap(8).items_center().text_size(11).text_color(t.muted)
+          .child(div().flex_1().min_w(0).truncate().child(`⎇ ${pr.branch} · ${pr.project}`))
+          .when(!pr.merged && pr.updated > 0, (el) => el.child(div().flex_none().text_color(t.dim).child(`updated ${stamp(pr.updated)}`))))
         .when(pr.kind === "pr" && (!pr.merged || pr.train), (el) => el.child(this.stageRow(t, pr)))
         .when(pr.train?.state === "waiting", (el) => el.child(div().text_size(11).text_color(t.dim).child(nextTrain(this.projects.find((q) => q.title === pr.project)))))
         .when(pr.train?.state === "running", (el) => el.child(div().text_size(11).text_color(t.working).child(pr.train.carrier ? `on the plane · carrier #${pr.train.carrier}` : "on the train")))
@@ -4454,10 +4463,10 @@ export default class Bhote extends View {
           .when(running.length > 0, (e) => e.child(h_flex().gap(4).items_center().text_color(t.working).child(this.stateIcon(t, "running", t.working, 14)).child(String(running.length))))))
         .when(by("solved").length > 0, (el) => el.child(div().text_size(11).text_color(t.dim).child(`${by("solved").length} failed check${by("solved").length === 1 ? "" : "s"} fixed on ${by("solved")[0].solvedOn}`)))
         .when(pr.checks.length === 0, (el) => el.child(div().text_size(11).text_color(t.dim).child("no checks seen")))
-        .children(failed.slice(0, 3).map((c) => h_flex().gap(6).pl(2).items_center().text_size(11).text_color(t.blocked).child(this.icon(t, "failed", t.blocked, 14)).child(div().flex_1().min_w(0).truncate().child(c.name))))
-        .children(running.slice(0, 8).map((c) => h_flex().gap(6).pl(2).items_center().text_size(11).text_color(t.working).child(this.stateIcon(t, "running", t.working, 14)).child(div().flex_1().min_w(0).truncate().child(c.name))))
+        .children(failed.slice(0, 3).map((c) => h_flex().gap(6).pl(2).items_center().text_size(11).text_color(t.blocked).child(this.icon(t, "failed", t.blocked, 14)).child(div().flex_1().min_w(0).truncate().child(c.name)).when(!!(c.ended || c.started), (el) => el.child(div().flex_none().text_color(t.dim).child(stamp(c.ended || c.started))))))
+        .children(running.slice(0, 8).map((c) => h_flex().gap(6).pl(2).items_center().text_size(11).text_color(t.working).child(this.stateIcon(t, "running", t.working, 14)).child(div().flex_1().min_w(0).truncate().child(c.name)).when(!!c.started, (el) => el.child(div().flex_none().text_color(t.dim).child(`since ${clockOf(c.started)}`)))))
         .when(pr.merged > 0, (el) => el.child(v_flex().gap(2).pt(2)
-          .child(div().text_size(11).text_color(t.dim).child(deploys.length ? `deployments after the merge · ${ago(pr.merged)}` : `merged ${ago(pr.merged)} · no deployment seen`))
+          .child(div().text_size(11).text_color(t.dim).child(deploys.length ? `deployments after the merge · merged ${stamp(pr.merged)}` : `merged ${stamp(pr.merged)} · no deployment seen`))
           .children(deploys.map((x) => h_flex().gap(6).text_size(12)
             .child(this.stateIcon(t, x.state, dcolor(x), 13))
             .child(div().flex_1().truncate().text_color(t.foreground).child(x.label))
@@ -5417,7 +5426,7 @@ export default class Bhote extends View {
     for (const p of prs) {
       const text = `${p.number ? `#${p.number} ` : ""}${p.title}`;
       const key = (what) => `p|${p.project}|${p.number}|${what}`;   // (another state of the same pull request is a new row)
-      if (failing(p)) pi.push({ kind: "failed", text, right: `${failing(p)} failed`, key: key("failed"), obj: objOf(p.project, text) });
+      if (failing(p)) pi.push({ kind: "failed", text, right: `${failing(p)} failed${(() => { const at = Math.max(0, ...p.checks.filter((c) => c.state === "failed").map((c) => c.ended || c.started || 0)) || p.updated; return at ? ` · ${stamp(at)}` : ""; })()}`, key: key("failed"), obj: objOf(p.project, text) });
       else if (running(p)) { const e = this.checkEstimate(p.checks); pi.push({ kind: "running", text, frac: e.frac, remain: e.remain, segs: p.checks.map((c) => c.state), segFracs: e.parts, segNames: p.checks.map((c) => String(c.name ?? "").replace(/^ci\/circleci:\s*/, "").replace(/\/.*$/, "")), key: key("running"), obj: objOf(p.project, text) }); }
       else if (!p.draft && p.review === "APPROVED") pi.push({ kind: "waiting", text, right: "ready to merge", key: key("ready"), obj: objOf(p.project, text) });
       else if (p.review === "CHANGES_REQUESTED") pi.push({ kind: "waiting", text, right: "changes requested", key: key("changes"), obj: objOf(p.project, text) });
@@ -5442,7 +5451,7 @@ export default class Bhote extends View {
     }
     // what went live in the last four hours (every run, not only the newest of an environment) stays in view
     const since = Date.now() / 1000 - DASH_RECENT_S;
-    for (const x of this.deploysAll()) if (x.state === "ok" && x.time >= since) di.push({ kind: "done", text: `${x.project} · ${this.whatOf(x).text || x.label}`, right: ago(x.time), key: `d|${deployKey(x)}` });
+    for (const x of this.deploysAll()) if (x.state === "ok" && x.time >= since) di.push({ kind: "done", text: `${x.project} · ${this.whatOf(x).text || x.label}`, right: stamp(x.time), key: `d|${deployKey(x)}` });
     // runs that read the same (one pull request has several jobs: build-backend, build-frontend …) are one row, with how many; the bar is their mean, the time left the longest
     const dg = new Map(), dm = [];
     for (const it of di.filter((i) => !(i.key in gone))) {
@@ -5459,7 +5468,7 @@ export default class Bhote extends View {
     for (const x of shown) {
       const text = `${x.project} · ${x.label}`;
       const pr = /#(\d+)\b/.exec(String(x.label ?? "")), obj = pr ? objOf(this.projectOf(x.project), `#${pr[1]}`) : null;   // (a run of a pull request hangs on the same object as its card)
-      if (x.state === "failed") ti.push({ kind: "failed", text, right: ago(x.time), obj });
+      if (x.state === "failed") ti.push({ kind: "failed", text, right: stamp(x.time), obj });
       else if (x.state === "running" || x.state === "queued") {
         const k = `${x.machine ?? ""}|${text}`;
         const e = this.runEstimate(x, "t");
@@ -5477,8 +5486,8 @@ export default class Bhote extends View {
     for (const x of rb) {
       const st = x.stages.map((y) => y.state);
       const kind = st.includes("failed") ? "failed" : st.includes("running") ? "running" : st.includes("approval") ? "waiting" : null;
-      if (kind) { ri.push({ kind, text: x.project, dots: x.stages, right: x.ref, when: x.at ? ago(x.at) : "", key: `r|${x.project}|${x.ref}|${x.at}`, obj: objOf(x.project, x.ref) }); seen.add(x.project); }
-      else if ((x.rank === 0 || x.rank === 5) && x.at >= since) { seen.add(x.project); ri.push({ kind: "done", text: x.project, dots: x.stages, right: x.ref, when: ago(x.at), key: `r|${x.project}|${x.ref}|${x.at}`, obj: objOf(x.project, x.ref) }); }   // (a deployment or a merge of the last four hours)
+      if (kind) { ri.push({ kind, text: x.project, dots: x.stages, right: x.ref, when: x.at ? stamp(x.at) : "", key: `r|${x.project}|${x.ref}|${x.at}`, obj: objOf(x.project, x.ref) }); seen.add(x.project); }
+      else if ((x.rank === 0 || x.rank === 5) && x.at >= since) { seen.add(x.project); ri.push({ kind: "done", text: x.project, dots: x.stages, right: x.ref, when: stamp(x.at), key: `r|${x.project}|${x.ref}|${x.at}`, obj: objOf(x.project, x.ref) }); }   // (a deployment or a merge of the last four hours)
     }
     // a project that was deployed in the last four hours shows the path of that deployment, whatever its runbook shows now
     for (const proj of this.projects) {
