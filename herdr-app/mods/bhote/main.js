@@ -5631,7 +5631,7 @@ export default class Bhote extends View {
   }
 
   dashboardView(t) {
-    const built = this.dashSpecs(t).map((s) => ({ ...s, items: s.items.filter((i) => i.kind === "failed" || i.kind === "running") })).map((s, n) => ({ ...this.dashTile(t, s), n }));   // (only what runs and what failed)
+    const built = this.dashSpecs(t).map((s) => ({ ...s, items: s.items.filter((i) => i.kind === "failed" || i.kind === "running") })).map((s, n) => ({ ...this.dashTile(t, s), n, id: s.id }));   // (only what runs and what failed)
     // The order: what is on fire first (red, then running, waiting, recent), and the tiles that hold the same object (a pull request in Pull requests, Deployments and
     // Runbooks) next to each other, in the way a change goes (pull requests, deployments, tests, runbooks), so that their rail does not run past a tile that has nothing to
     // do with it. A group goes where its most urgent tile would; equal ones keep the order they always had.
@@ -5643,7 +5643,10 @@ export default class Bhote extends View {
     live.forEach((b, i) => { for (const r of b.rows ?? []) { if (!r.obj) continue; if (owner.has(r.obj)) root[find(i)] = find(owner.get(r.obj)); else owner.set(r.obj, i); } });
     const groups = new Map();
     live.forEach((b, i) => { const g = groups.get(find(i)) ?? { sev: 9, n: 99, tiles: [] }; g.sev = Math.min(g.sev, sev[b.mode] ?? 4); g.n = Math.min(g.n, b.n); g.tiles.push(b); groups.set(find(i), g); });
-    const big = [...groups.values()].sort((a, b) => a.sev - b.sev || a.n - b.n).flatMap((g) => g.tiles.sort((a, b) => a.n - b.n).map((b) => ({ ...b, linked: g.tiles.length > 1 })));
+    // a fixed order, the way a change goes (the runbook holds it together; then the pull request, its tests, its deployments): the tiles do not jump when a state changes
+    // (red shows by its colour), and the rails join neighbours
+    const RANK = { runbooks: 0, prs: 1, tests: 2, deploys: 3 };
+    const big = [...groups.values()].flatMap((g) => g.tiles.map((b) => ({ ...b, linked: g.tiles.length > 1 }))).sort((a, b) => (RANK[a.id] ?? 9) - (RANK[b.id] ?? 9) || a.n - b.n);
     if (!big.length) return null;
     return v_flex().flex_none().relative().px(10).pt(4).pb(2).children(big.map((b) => (b.linked ? div().w_full().flex_none().pl(DASH_GUTTER - 10).child(b.el) : b.el))).children(this.dashRails(t, big));   // (only a tile that hangs on a rail sits further in)
   }
