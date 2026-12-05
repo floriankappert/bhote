@@ -262,6 +262,25 @@ function noPrefix(title) {
   const t = s.replace(/^[A-Za-z][\w .,\/&-]{0,40}?(\([^)]*\))?:\s+(?=\S)/, "");
   return t || s;
 }
+// The size of a pull request (lines added and deleted), asked from GitHub once per pull request, for the cargo packages of a flight.
+const prSizes = new Map();
+async function withSizes(slug, riders, gh) {
+  const need = riders.filter((r) => !prSizes.has(`${slug}#${r.number}`)).map((r) => r.number).slice(0, 40);
+  if (need.length) {
+    try {
+      const [o, n] = slug.split("/");
+      const q = `query{repository(owner:"${o}",name:"${n}"){${need.map((k) => `p${k}:pullRequest(number:${k}){additions deletions}`).join(" ")}}}`;
+      const d = await gh(["api", "graphql", "-f", `query=${q}`]);
+      for (const k of need) { const v = d?.data?.repository?.[`p${k}`]; if (v) prSizes.set(`${slug}#${k}`, (v.additions || 0) + (v.deletions || 0)); }
+    } catch (_e) { /* no sizes: the packages are of one size */ }
+  }
+  return riders.map((r) => ({ ...r, lines: prSizes.get(`${slug}#${r.number}`) ?? r.lines ?? null }));
+}
+// The cargo of a flight: its pull requests as packages, the small ones first and the big ones at the tail (a package without a known size counts as a medium one).
+function cargoOf(slug, riders) {
+  return [...riders].map((r) => ({ number: r.number, num: `#${r.number}`, title: noPrefix(r.title), author: r.author, lines: r.lines ?? null, url: `https://github.com/${slug}/pull/${r.number}` }))
+    .sort((a, b) => (a.lines ?? 150) - (b.lines ?? 150) || a.number - b.number).slice(0, 18);
+}
 // The passengers of a flight as rows: at most PAX_MAX pull requests ({ num: "#123", text, right: author, url }), then a line for the rest.
 function paxOf(slug, riders) {
   const x = riders.slice(0, PAX_MAX).map((r) => ({ num: `#${r.number}`, text: noPrefix(r.title), right: r.author, url: `https://github.com/${slug}/pull/${r.number}` }));
@@ -4129,8 +4148,8 @@ export default class Bhote extends View {
           if (!m) continue;
           const slug = m[1], mainBr = p.deployBranches[p.deployBranches.length - 1] || "main";
           const gh = async (argv) => JSON.parse((await cachedGh(argv)).stdout);
-          const ridersOf = async (base, head) => (await gh(["api", `repos/${slug}/compare/${base}...${head}`, "--jq", '[.commits[] | select(.commit.message | startswith("Merge pull request")) | {m: (.commit.message | split("\n")), a: .author.login}]']))
-            .map((c) => { const n = /^Merge pull request #(\d+) from [^/]+\/(?!sync\/)/.exec(c.m[0]); return n ? { number: Number(n[1]), title: (c.m.slice(1).find((x) => x.trim()) ?? "").trim(), author: c.a ?? "" } : null; }).filter(Boolean).reverse();
+          const ridersOf = async (base, head) => withSizes(slug, (await gh(["api", `repos/${slug}/compare/${base}...${head}`, "--jq", '[.commits[] | select(.commit.message | startswith("Merge pull request")) | {m: (.commit.message | split("\n")), a: .author.login}]']))
+            .map((c) => { const n = /^Merge pull request #(\d+) from [^/]+\/(?!sync\/)/.exec(c.m[0]); return n ? { number: Number(n[1]), title: (c.m.slice(1).find((x) => x.trim()) ?? "").trim(), author: c.a ?? "" } : null; }).filter(Boolean).reverse(), gh);
           let car = null, riders = [], later = [], last = null;
           const arrived = [];
           const bd = boardFresh() && /\/ims$/i.test(slug) ? boardNow : null;   // (the board speaks for the IMS train; GitHub is the fallback)
@@ -4368,12 +4387,32 @@ export default class Bhote extends View {
             .child(svg(isOpen ? "mods/bhote/chevron-up.svg" : "mods/bhote/chevron-down.svg").size(12))
           : div().w(18).flex_none());
       if (!has || !isOpen) return rowEl;
-      return v_flex().flex_none().child(rowEl).children(paxOf(tr.slug, pax).map((r, i) => h_flex().id(`${id}-p${i}`).px(10).h(20).gap(8).items_center().bg("#080b10").cursor_pointer()
-        .hover((e) => e.bg("#0c1017")).on_click(this.guard(() => { if (r.url) this.open(r.url); }))
-        .child(div().w(8).flex_none().text_size(10).font_family(mono).text_color(t.dim).child("└"))
-        .when(!!r.num, (e) => e.child(div().flex_none().text_size(9.5).font_family(mono).text_color(YEL).child(r.num)))
-        .child(div().flex_1().min_w(0).truncate().text_size(9.5).font_family(mono).text_color(t.muted).child(r.text))
-        .child(div().flex_none().text_size(9).font_family(mono).text_color(t.dim).child(r.right ?? ""))));
+      return v_flex().flex_none().child(rowEl).child(hold(id, pax));
+    };
+    // The cargo hold of a flight: the pull requests as packages in a fuselage, the small ones at the nose and the big ones (the jumbos) at the tail; a package is as big as its
+    // pull request (lines changed), a click opens it, the caption under the hold tells what the package under the pointer is.
+    const hold = (id, riders) => {
+      const cs = cargoOf(tr.slug, riders), more = riders.length - cs.length;
+      const total = cs.reduce((a, c) => a + (c.lines ?? 0), 0);
+      const fmt = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+      const hov = cs.find((c) => `${id}-${c.number}` === this.crateHover);
+      const crate = (c) => {
+        const k = `${id}-${c.number}`, s = Math.sqrt(c.lines ?? 150), w = Math.round(Math.max(20, Math.min(64, 14 + s * 1.7))), h = Math.round(Math.max(16, Math.min(38, 10 + s * 0.95)));
+        const jumbo = (c.lines ?? 0) >= 800, on = this.crateHover === k;
+        return div().id(k).relative().w(w).h(h).flex_none().rounded(3).cursor_pointer().overflow_hidden()
+          .bg(on ? "#8a6430" : jumbo ? "#6a4a1c" : "#5b4220").border(1).border_color(on ? YEL : jumbo ? "#b27a2e" : "#8a6430")
+          .on_hover((hh, cx) => { if (hh) this.crateHover = k; else if (this.crateHover === k) this.crateHover = null; cx.notify(); })
+          .on_click(this.guard(() => { if (c.url) this.open(c.url); }))
+          .when(w >= 34, (e) => e.child(div().absolute().left(Math.round(w / 3)).top(0).w(2).h(h).bg("#00000033")).child(div().absolute().left(Math.round(w * 2 / 3)).top(0).w(2).h(h).bg("#00000033")))
+          .child(div().absolute().inset_0().flex().items_center().justify_center().text_size(9).font_family(mono).text_color("#f3e3c3").when(w >= 30, (e) => e.child(c.num)));
+      };
+      return v_flex().flex_none().gap(3).px(10).pt(6).pb(5).bg("#080b10")
+        .child(h_flex().gap(3).items_end().flex_wrap().px(8).pt(5).pb(0).min_h(30).rounded(12).bg("#0b0f15").border(1).border_color("#232831").border_b(3).border_color("#232831")
+          .children(cs.map(crate))
+          .when(more > 0, (e) => e.child(div().flex_none().pb(2).text_size(9.5).font_family(mono).text_color(t.dim).child(`+${more}`))))
+        .child(div().h(14).truncate().text_size(9.5).font_family(mono).text_color(t.muted)
+          .child(hov ? `${hov.num} ${hov.title}${hov.author ? ` · ${hov.author}` : ""}${hov.lines != null ? ` · ${fmt(hov.lines)} lines` : ""}`
+            : `${riders.length} package${riders.length === 1 ? "" : "s"}${total ? ` · ${fmt(total)} lines` : ""} · small to big`));
     };
     // a departure's passengers: the riders fly with the carrier's or the leaving departure; the open slot takes the rest of develop (all riders while there is no carrier)
     const paxFor = (d) => d === cd || d === leaving ? tr.riders : d === openSlot ? (car ? later : tr.riders) : [];
