@@ -5647,6 +5647,13 @@ export default class Bhote extends View {
     // (red shows by its colour), and the rails join neighbours
     const RANK = { runbooks: 0, prs: 1, tests: 2, deploys: 3 };
     const big = [...groups.values()].flatMap((g) => g.tiles.map((b) => ({ ...b, linked: g.tiles.length > 1 }))).sort((a, b) => (RANK[a.id] ?? 9) - (RANK[b.id] ?? 9) || a.n - b.n);
+    // a tile that lies between two tiles of one rail sits in at the same depth (the rail runs past it in the margin)
+    for (let i = 0; i < big.length; i++) {
+      if (!big[i].linked) continue;
+      let j = big.length - 1;
+      while (j > i && !(big[j].linked && root[find(live.indexOf(live.find((q) => q.id === big[j].id)))] === root[find(live.indexOf(live.find((q) => q.id === big[i].id)))])) j--;
+      for (let k = i + 1; k < j; k++) big[k].linked = true;
+    }
     if (!big.length) return null;
     return v_flex().flex_none().relative().px(10).pt(4).pb(2).children(big.map((b) => (b.linked ? div().w_full().flex_none().pl(DASH_GUTTER - 10).child(b.el) : b.el))).children(this.dashRails(t, big));   // (only a tile that hangs on a rail sits further in)
   }
