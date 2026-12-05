@@ -5772,7 +5772,7 @@ export default class Bhote extends View {
     if (JSON.stringify(old ?? []) !== JSON.stringify(rows)) { try { setShared("bhote.depRun", rows); } catch (_e) { /* not shared */ } }
     // the tests that run now (a local run, a status file, a process found): by the worktree or repository they run in, so that the agent working there shows it
     const tr = new Map();
-    for (const x of this.testsShown().shown.filter((r) => r.state === "running" && !r.pr)) {
+    for (const x of this.testsShown().shown.filter((r) => r.state === "running" && !r.pr && !r.stacked && !/\/pipelines\/|circleci\.com|github\.com/.test(r.url ?? ""))) {   // (a CI run belongs to a branch, not to the agent that works in a checkout of that name)
       const k = norm(x.project); if (!k) continue;
       const e = this.runEstimate(x, "t");
       const g = tr.get(k) ?? { key: k, names: [], fr: [], rem: [] };
