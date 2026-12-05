@@ -5467,7 +5467,7 @@ export default class Bhote extends View {
     const runs = new Map();   // the runs of one project and suite that go on at once (on one machine) are one row, with how many
     for (const x of shown) {
       const text = `${x.project} · ${x.label}`;
-      const pr = /#(\d+)\b/.exec(String(x.label ?? "")), obj = pr ? objOf(this.projectOf(x.project), `#${pr[1]}`) : null;   // (a run of a pull request hangs on the same object as its card)
+      const num = /#(\d+)\b/.exec(String(x.label ?? ""))?.[1] ?? /^#(\d+)\b/.exec(String(x.prTitle ?? ""))?.[1] ?? (x.branch ? this.prs.find((q) => q.kind === "pr" && q.branch === x.branch && q.number > 0 && this.projectOf(q.project) === this.projectOf(x.project))?.number : null), obj = num ? objOf(this.projectOf(x.project), `#${num}`) : null;   // (a run of a pull request hangs on the same object as its card)
       if (x.state === "failed") ti.push({ kind: "failed", text, right: stamp(x.time), obj });
       else if (x.state === "running" || x.state === "queued") {
         const k = `${x.machine ?? ""}|${text}`;
@@ -5577,7 +5577,7 @@ export default class Bhote extends View {
           .when(!!bar, (e) => e.child(bar)))
         // the end of the row: when it happened (a finished deployment stays four hours: it says how long ago it was), at the right edge like the count in the head;
         // the dismiss x takes its place while the pointer is on the row
-        .when(!!it.key || !!(it.dots && it.when), (e) => e.child(h_flex().w(it.dots && it.when ? 46 : 16).h(16).flex_none().items_center().justify_end()
+        .when(!!it.key || !!(it.dots && it.when), (e) => e.child(h_flex().w(it.dots && it.when ? 100 : 16).h(16).flex_none().items_center().justify_end()
           .child(hov && it.key
             ? div().id(`dash-x-${i}`).w(16).h(16).flex_none().flex().items_center().justify_center().rounded(4).text_size(11).cursor_pointer().text_color(faint)
               .hover((x) => x.bg(red ? "#ffffff2e" : t.hover).text_color(ink))
