@@ -4469,10 +4469,10 @@ export default class Bhote extends View {
     // under the board: the develop guard is testing a new develop head (it is no flight; its test pull request is hidden everywhere else)
     const g = tr.guard;
     const gk = g?.kind ?? "test", gcol = gk === "red" ? t.blocked : gk === "green" ? GRN : BLU;
-    const guardEl = !g ? null : h_flex().id(`rt-guard-${tr.project}`).flex_none().mx(12).mb(4).gap(6).items_center().h(16)
+    const guardEl = !g ? null : h_flex().id(`rt-guard-${tr.project}`).flex_none().mx(12).mb(6).gap(7).items_center().h(24).px(8).rounded(6).bg(gk === "red" ? "#2a1218" : "#0e1520")
       .child(gk === "test" ? div().w(10).flex_none().text_size(10).text_color(gcol).frames(SPIN, 90) : div().w(10).flex_none().text_size(9.5).text_color(gcol).child(gk === "red" ? "✗" : "✓"))
       .child(div().flex_1().min_w(0).truncate().text_size(9.5).font_family(mono).text_color(gk === "red" ? t.blocked : t.dim)
-        .child(gk === "test" ? `DEVELOP UNDER TEST @${g.sha}` : gk === "red" ? `DEVELOP RED @${g.sha}${g.text ? " · " + g.text : ""}` : `DEVELOP GREEN @${g.sha}`))
+        .child(gk === "test" ? `DEVELOP GUARD · TESTING @${g.sha}` : gk === "red" ? `DEVELOP RED @${g.sha}${g.text ? " · " + g.text : ""}` : `DEVELOP GREEN @${g.sha}`))
       .when(gk === "test" && !!g.at, (e) => e.child(div().flex_none().text_size(9.5).font_family(mono).text_color(t.dim).child(hmin((Date.now() / 1000 - g.at) / 60))));
     return guardEl ? [sign, boardEl, guardEl] : [sign, boardEl];
   }
@@ -5499,7 +5499,7 @@ export default class Bhote extends View {
     const newest = new Map();
     for (const x of this.deploysAll()) { const k = `${x.project}|${x.label}`; if (!newest.has(k)) newest.set(k, x); }
     const deploys = [...newest.values()];
-    const di = [];
+    const di = [], gi = [];   // (gi: the develop guard's test runs: a test of develop, no deployment)
     const prTexts = new Set(pi.filter((i) => i.kind !== "waiting" || i.right === "ready to merge").map((i) => i.text));   // (the pull requests the section above already shows)
     for (const x of deploys) {
       const what = this.whatOf(x).text || x.label;
@@ -5507,13 +5507,14 @@ export default class Bhote extends View {
       const text = `${x.project} · ${what}`;
       const key = `d|${deployKey(x)}`;
       const obj = objOf(this.projectOf(x.project), what);
-      if (x.state === "failed") di.push({ kind: "failed", text, right: "failed", key, obj });
-      else if (x.state === "running" || x.state === "queued") { const e = this.runEstimate(x, "d"); di.push({ kind: "running", text, frac: e.frac, remain: e.remain, key, obj, run: x, title: what, meta: [x.project, x.label, clock(x.time)].filter(Boolean).join(" · ") }); }
-      else if (x.state === "approval") di.push({ kind: "waiting", text, right: "approval", key, obj });
+      const out = /develop guard/i.test(what) ? gi : di;
+      if (x.state === "failed") out.push({ kind: "failed", text, right: "failed", key, obj });
+      else if (x.state === "running" || x.state === "queued") { const e = this.runEstimate(x, "d"); out.push({ kind: "running", text, frac: e.frac, remain: e.remain, key, obj, run: x, title: what, meta: [x.project, x.label, clock(x.time)].filter(Boolean).join(" · ") }); }
+      else if (x.state === "approval") out.push({ kind: "waiting", text, right: "approval", key, obj });
     }
     // what went live in the last four hours (every run, not only the newest of an environment) stays in view
     const since = Date.now() / 1000 - DASH_RECENT_S;
-    for (const x of this.deploysAll()) if (x.state === "ok" && x.time >= since) di.push({ kind: "done", text: `${x.project} · ${this.whatOf(x).text || x.label}`, right: stamp(x.time), key: `d|${deployKey(x)}` });
+    for (const x of this.deploysAll()) if (x.state === "ok" && x.time >= since && !/develop guard/i.test(this.whatOf(x).text || x.label)) di.push({ kind: "done", text: `${x.project} · ${this.whatOf(x).text || x.label}`, right: stamp(x.time), key: `d|${deployKey(x)}` });
     // runs that read the same (one pull request has several jobs: build-backend, build-frontend …) are one row, with how many; the bar is their mean, the time left the longest
     const dg = new Map(), dm = [];
     for (const it of di.filter((i) => !(i.key in gone))) {
@@ -5540,6 +5541,7 @@ export default class Bhote extends View {
       }
     }
     for (const it of runs.values()) { it.frac = it.fracs.length ? it.fracs.reduce((a, b) => a + b, 0) / it.fracs.length : null; if (it.n > 1) { it.text = `${it.text} ×${it.n}`; it.title = `${it.title} ×${it.n}`; } }
+    ti.push(...gi.filter((i) => !(i.key in gone)));
     specs.push({ id: "tests", title: "Tests", items: ti, fig: `${shown.filter((x) => x.state === "ok").length} passed`, sub: "" });
     // runbooks: a project's stages as circles (the section above still shows them all)
     const rb = this.runbookItems();
