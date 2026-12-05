@@ -5610,8 +5610,28 @@ export default class Bhote extends View {
         .child(div().italic().font_family("Helvetica Neue").text_size(12.5).text_color(t.dim).child(line)));
   }
 
+  // The runs that go or failed, as the cards of the Tests and Deployments pages (the layout is the better one: title, project and time, the bar with the share and the
+  // time left, the jobs as chips): tests, then deployments, five at most each.
+  dashRuns(t) {
+    const since = Date.now() / 1000 - DASH_RECENT_S;
+    const act = (x) => x.state === "running" || x.state === "queued" || x.state === "approval";
+    const tests = this.testsShown().shown.filter((x) => act(x) || x.state === "failed");
+    const deps = this.stackDeploys(this.deploysAll().filter((x) => act(x) || (x.state === "failed" && x.time >= since)));
+    const out = [];
+    for (const [label, rows, kind, pre] of [["Tests", tests, "t", "dt"], ["Deployments", deps, "d", "dd"]]) {
+      if (!rows.length) continue;
+      const running = rows.filter((x) => x.state === "running" || x.state === "queued").length, failed = rows.filter((x) => x.state === "failed").length;
+      out.push(div().flex_none().pt(6).child(this.head(t, `${label} · ${rows.length}`, h_flex().gap(6).items_center()
+        .when(running > 0, (el) => el.child(div().text_color(t.working).child(`${running} running`)))
+        .when(failed > 0, (el) => el.child(div().px(5).rounded(8).bg("#a8162e").text_color("#ffffff").child(`✗ ${failed}`))), true)));
+      rows.slice(0, 5).forEach((x, i) => out.push(this.monitorCard(t, `${pre}-${i}`, x, kind, false)));
+      if (rows.length > 5) out.push(div().px(15).pb(4).text_size(11).text_color(t.dim).child(`+${rows.length - 5} more in the pages`));
+    }
+    return out;
+  }
+
   dashboardView(t) {
-    const built = this.dashSpecs(t).map((s) => ({ ...s, items: s.items.filter((i) => i.kind === "failed" || i.kind === "running") })).map((s, n) => ({ ...this.dashTile(t, s), n }));   // (only what runs and what failed)
+    const built = this.dashSpecs(t).filter((s) => s.id !== "tests" && s.id !== "deploys").map((s) => ({ ...s, items: s.items.filter((i) => i.kind === "failed" || i.kind === "running") })).map((s, n) => ({ ...this.dashTile(t, s), n }));   // (only what runs and what failed)
     // The order: what is on fire first (red, then running, waiting, recent), and the tiles that hold the same object (a pull request in Pull requests, Deployments and
     // Runbooks) next to each other, in the way a change goes (pull requests, deployments, tests, runbooks), so that their rail does not run past a tile that has nothing to
     // do with it. A group goes where its most urgent tile would; equal ones keep the order they always had.
@@ -5825,9 +5845,10 @@ export default class Bhote extends View {
     const list = this.right();
     const topicsHead = this.topicsHead(t);
     const tiles = dashShut ? null : this.dashboardView(t);
+    const runs = dashShut ? [] : this.dashRuns(t);
     return v_flex().id("home-root").size_full().bg(t.chrome)
       .child(this.tabBar(t))
-      .child(dashHead).children(dashShut ? [] : [tiles ?? this.dashIdle(t)]).child(topicsHead).children(this.adding ? [this.addRow(t)] : [])
+      .child(dashHead).children(dashShut ? [] : [...(tiles ? [tiles] : []), ...runs, ...(!tiles && !runs.length ? [this.dashIdle(t)] : [])]).child(topicsHead).children(this.adding ? [this.addRow(t)] : [])
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar().children(list))
       .children([this.stashDock(t), ...(srvTile ? [srvTile] : []), this.settingsDock(t)]);   // (the servers' mini panel: at the foot, above Settings)
   }
