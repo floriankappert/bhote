@@ -371,7 +371,7 @@ def clip(v):
 
 
 def cmd_ls(a):
-    if a.machine: return remote(a, ["ls", "--json"], a.machine)
+    if a.machine: return remote(a, ["ls", "--json"], machine_of(a.machine))
     ix = load_index()
     rows = [{"name": n, **public(e)} for n, e in sorted(ix.items())]
     if a.json: print(json.dumps({"machine": machine_label(), "backend": safe_backend(), "secrets": rows}, ensure_ascii=False)); return
@@ -490,7 +490,7 @@ def cmd_export(a):
 
 def cmd_pull(a):
     """Takes secrets from another machine into this machine's own store (over the machine connection hc uses, nothing in kharka, nothing printed)."""
-    machines = [a.machine] if a.machine else machine_names()
+    machines = [machine_of(a.machine)] if a.machine else machine_names()
     if not machines: raise Fail("no other machine is connected (hc machine ls)")
     res = []
     for name in a.names:
@@ -522,7 +522,7 @@ def cmd_pull(a):
 def cmd_push(a):
     """The other direction of pull, for a machine that cannot reach this one: sends secrets of this store to another machine. This file is copied there and
     `set NAME --stdin` runs through `hc exec -i`: the value travels on stdin, never as an argument, in a log or in kharka. Run it in your own terminal (the keychain)."""
-    machines = [a.machine] if a.machine else machine_names()
+    machines = [machine_of(a.machine)] if a.machine else machine_names()
     if not machines: raise Fail("no other machine is connected (hc machine ls)")
     if len(machines) > 1: raise Fail("several machines are connected: say which one with --machine M (" + ", ".join(machines) + ")")
     m = machines[0]
@@ -551,6 +551,29 @@ def cmd_push(a):
     return 0 if all(r["state"] in ("stored", "same") for r in res) else 1
 
 
+def cmd_sync(a):
+    """Brings the stores of the machines together, additively: what another machine has and this one lacks is pulled here; with --both what this one has and the
+    other lacks is pushed there. A name with a different value on both sides is only listed (pull/push --force decides it), nothing is deleted or replaced."""
+    machines = [machine_of(a.machine)] if a.machine else machine_names()
+    if not machines: raise Fail("no other machine is connected (hc machine ls)")
+    mine = load_index(); plan = []; clash = []
+    for m in machines:
+        try: theirs = {x["name"]: x for x in json.loads(remote_capture(["ls", "--json"], m)).get("secrets", [])}
+        except (Fail, ValueError) as e: print(f"{alias(m)}: failed: {e}"); continue
+        pull = sorted(n for n, x in theirs.items() if n not in mine and x.get("backend") != "op")
+        push = sorted(n for n, x in mine.items() if n not in theirs and x.get("backend") != "op") if a.both else []
+        clash += [f"{n}  here {mine[n].get('fp')}  {alias(m)} {theirs[n].get('fp')}" for n in sorted(theirs) if n in mine and mine[n].get("fp") != theirs[n].get("fp")]
+        plan.append((m, pull, push))
+    code = 0
+    for m, pull, push in plan:
+        print(f"{alias(m)}: {len(pull)} to pull{(' (' + ', '.join(pull) + ')') if pull else ''}" + (f", {len(push)} to push ({', '.join(push)})" if a.both else ""))
+        if a.dry_run: continue
+        if pull: code |= cmd_pull(argparse.Namespace(names=pull, machine=m, force=False, json=False)) or 0
+        if push: code |= cmd_push(argparse.Namespace(names=push, machine=m, force=False, json=False)) or 0
+    if clash: print("different values (not touched; pull/push --force decides):"); [print("  " + c) for c in clash]
+    return code
+
+
 def machine_names():
     try:
         r = subprocess.run(["hc", "machine", "ls", "--json"], capture_output=True, timeout=20)
@@ -567,9 +590,19 @@ def alias(m):
     return m
 
 
+def machine_of(m):
+    """The machine hc knows for a name the person typed: its own name, or the alias the panels show (MACHINE_LABELS), in any case (Omarchy -> omarchy-flo)."""
+    names = machine_names()
+    for n in names:
+        if n.lower() == m.lower(): return n
+    for n in names:
+        if alias(n).lower() == m.lower(): return n
+    return m
+
+
 def cmd_machines(a):
     views = {machine_label(): {n: e for n, e in load_index().items()}}
-    for m in ([a.machine] if a.machine else machine_names()):
+    for m in ([machine_of(a.machine)] if a.machine else machine_names()):
         try:
             import io
             buf, old = io.StringIO(), sys.stdout
@@ -707,7 +740,7 @@ def scan_public(found, existing):
 
 
 def cmd_scan(a):
-    if a.machine: return remote(a, ["scan"] + (["--json"] if a.json else []), a.machine)
+    if a.machine: return remote(a, ["scan"] + (["--json"] if a.json else []), machine_of(a.machine))
     found = scan_collect(); ex = load_index()
     rows = scan_public(found, ex)
     if a.json: print(json.dumps({"host": machine_label(), "files": len(context_files()), "found": rows}, ensure_ascii=False)); return
@@ -1216,6 +1249,7 @@ def main(argv):
     add("machines", cmd_machines, ("--machine", {}))
     add("pull", cmd_pull, ("--machine", {}), ("--force", {"action": "store_true"}), pos=[("names", {"nargs": "+"})])
     add("push", cmd_push, ("--machine", {}), ("--force", {"action": "store_true"}), pos=[("names", {"nargs": "+"})])
+    add("sync", cmd_sync, ("--machine", {}), ("--both", {"action": "store_true"}), ("--dry-run", {"action": "store_true"}))
     add("export", cmd_export, pos=name)
     add("env", cmd_env)
     add("broker", cmd_broker, pos=[("action", {"nargs": "?"})])

@@ -7188,7 +7188,7 @@ cli_config() {  # bhote config [list] | get <KEY> | set <KEY> <value> | unset <K
 }
 cli_secret() {  # bhote secret set|get|ls|rm|rename|verify|scan|import|purge-context|machines: the secret manager (herdr-app/mods/bhote/secretstore.py)
     local py; py=$(secret_py) || { echo "bhote: the secret manager (herdr-app/mods/bhote/secretstore.py) is not here: use a checkout or the package" >&2; return 1; }
-    [ $# -gt 0 ] || { echo "bhote: secret set NAME [--from-file F [--shred] | --stdin | --op op://...] | get NAME [--reveal|--clip] | ls | rm NAME | rename OLD NEW | verify [NAME] | scan | import --from-scan | purge-context [--dry-run] | machines | pull NAME... [--machine M] [--force] | push NAME... --machine M [--force]" >&2; return 1; }
+    [ $# -gt 0 ] || { echo "bhote: secret set NAME [--from-file F [--shred] | --stdin | --op op://...] | get NAME [--reveal|--clip] | ls | rm NAME | rename OLD NEW | verify [NAME] | scan | import --from-scan | purge-context [--dry-run] | machines | sync [--machine M] [--both] [--dry-run] | pull NAME... [--machine M] [--force] | push NAME... --machine M [--force]" >&2; return 1; }
     python3 "$py" ${json:+--json} "$@"
 }
 cli_env() {  # bhote env ls | set NAME VAR=SECRET... | unset | rm | bind NAME [dir] | unbind | which [dir] | run [NAME] -- command
