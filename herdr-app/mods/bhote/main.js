@@ -375,9 +375,17 @@ function boardFlight(f, g, slug, pax) {
   return { ...base, at, hot, state: f.state, ridersKnown: known, landed: 0, min: null, none: f.state === "cancelled", failed: f.state === "departing" ? (g?.failed ?? "") : "" };
 }
 // The develop guard of the board as a row under the departures: under test, red (with the suspects) or green (the last proven head).
+const RED_SHOW_MIN = 30, redSeen = new Map();
 function boardGuard(g) {
   if (g?.test) return { kind: "test", sha: String(g.test.sha ?? "").slice(0, 7), at: secOf(g.test.since) };
-  if (g?.red) return { kind: "red", sha: String(g.red.sha ?? "").slice(0, 7), text: g.red.text ?? "" };
+  if (g?.red) {
+    // red is the verdict of an old head: it stays on the board until the next head is judged, the panel lets it go after RED_SHOW_MIN (from the board's time, else from the first sight)
+    const sha = String(g.red.sha ?? "").slice(0, 7), key = `${sha}|${g.red.text ?? ""}`;
+    if (!redSeen.has(key)) redSeen.set(key, Date.now());
+    const since = secOf(g.red.since ?? g.red.at ?? g.red.failed_at) * 1000 || redSeen.get(key);
+    if (Date.now() - since > RED_SHOW_MIN * MINUTE_MS) return null;
+    return { kind: "red", sha, text: g.red.text ?? "" };
+  }
   if (g?.proven) return { kind: "green", sha: String(g.proven).slice(0, 7) };
   return null;
 }
@@ -4467,12 +4475,29 @@ export default class Bhote extends View {
           .child(svg(arrivals ? "mods/bhote/plane.svg" : "mods/bhote/plane-land.svg").size(13).text_color(t.dim)))
         .child(div().text_size(12).font_semibold().text_color(t.dim).child(arrivals ? "Departures" : "Arrivals")));
     // under the board: the develop guard is testing a new develop head (it is no flight; its test pull request is hidden everywhere else)
-    const g = tr.guard;
+    let g = tr.guard;
+    // the suspects of a red develop are cargo in quarantine: one that flew in a landed flight is proven, it leaves the list; none left = no red row
+    let suspects = [];
+    if (g?.kind === "red") {
+      const flown = new Set((tr.arrived ?? []).filter((f) => f.state === "arrived").flatMap((f) => (f.riders ?? []).map((r) => r.number)));
+      const all = [...new Set([...(g.text ?? "").matchAll(/#(\d+)/g)].map((m) => Number(m[1])))];
+      suspects = all.filter((n) => !flown.has(n));
+      if (all.length && !suspects.length) g = null;
+    }
     const gk = g?.kind ?? "test", gcol = gk === "red" ? t.blocked : gk === "green" ? GRN : BLU;
+    const redText = gk === "red" ? (g.text ?? "").replace(/\s*#\d+(\s*,)?/g, "").replace(/[\s·,]+$/, "").trim() : "";
+    const gmono = (e) => e.text_size(9.5).font_family(mono);
+    const msgEl = !g ? null : gk === "red"
+      ? h_flex().flex_1().min_w(0).overflow_hidden().gap(5).items_center()
+        .child(gmono(div().flex_none().text_color(t.blocked)).child(`DEVELOP RED @${g.sha}`))
+        .when(!!redText, (e) => e.child(gmono(div().flex_none().text_color(t.blocked)).child(`· ${redText}`)))
+        .children(suspects.map((n) => gmono(div().id(`rt-sus-${tr.project}-${n}`).flex_none().cursor_pointer().text_color(t.blocked).underline())
+          .hover((e) => e.text_color(t.foreground))
+          .on_click(this.guard(() => this.open(`https://github.com/${tr.slug}/pull/${n}`))).child(`#${n}`)))
+      : gmono(div().flex_1().min_w(0).truncate().text_color(t.dim)).child(gk === "test" ? `DEVELOP GUARD · TESTING @${g.sha}` : `DEVELOP GREEN @${g.sha}`);
     const guardEl = !g ? null : h_flex().id(`rt-guard-${tr.project}`).flex_none().mx(12).mb(6).gap(7).items_center().h(24).px(8).rounded(6).bg(gk === "red" ? "#2a1218" : "#0e1520")
       .child(gk === "test" ? div().w(10).flex_none().text_size(10).text_color(gcol).frames(SPIN, 90) : div().w(10).flex_none().text_size(9.5).text_color(gcol).child(gk === "red" ? "✗" : "✓"))
-      .child(div().flex_1().min_w(0).truncate().text_size(9.5).font_family(mono).text_color(gk === "red" ? t.blocked : t.dim)
-        .child(gk === "test" ? `DEVELOP GUARD · TESTING @${g.sha}` : gk === "red" ? `DEVELOP RED @${g.sha}${g.text ? " · " + g.text : ""}` : `DEVELOP GREEN @${g.sha}`))
+      .child(msgEl)
       .when(gk === "test" && !!g.at, (e) => e.child(div().flex_none().text_size(9.5).font_family(mono).text_color(t.dim).child(hmin((Date.now() / 1000 - g.at) / 60))));
     return guardEl ? [sign, boardEl, guardEl] : [sign, boardEl];
   }
