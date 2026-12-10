@@ -345,7 +345,7 @@ async function loadBoard() {
     const nx = Date.parse(b.clock.next_departure), cs = Date.parse(b.clock.cut_starts_at), rd = Date.parse(b.clock.ready_at);
     if (nx > cs && nx > rd) { PLANE_CUT = Math.round((nx - cs) / MINUTE_MS); PLANE_READY = Math.round((nx - rd) / MINUTE_MS); }
     const d = b.departure ?? {};
-    planeRun = { departure_running: !!d.running, departure_since: d.since ?? null, last_result: d.last_result ?? null, last_result_text: d.last_result_text ?? null };
+    planeRun = { departure_running: !!d.running, departure_since: d.since ?? null, last_result: d.last_result ?? null, last_result_text: d.last_result_text ?? null, last_at: d.last_at ?? null };
   } catch (_e) { /* the next poll asks again; the old way takes over when this stays away */ }
 }
 // the CI of the board's carrier as checks (the shape of checkOf): its jobs, and a placeholder where the server says more is to come or it is red
@@ -4499,7 +4499,14 @@ export default class Bhote extends View {
       .child(gk === "test" ? div().w(10).flex_none().text_size(10).text_color(gcol).frames(SPIN, 90) : div().w(10).flex_none().text_size(9.5).text_color(gcol).child(gk === "red" ? "✗" : "✓"))
       .child(msgEl)
       .when(gk === "test" && !!g.at, (e) => e.child(div().flex_none().text_size(9.5).font_family(mono).text_color(t.dim).child(hmin((Date.now() / 1000 - g.at) / 60))));
-    return guardEl ? [sign, boardEl, guardEl] : [sign, boardEl];
+    // the result of the last train run (the board's departure.last_result): done shows nothing, the rest as a badge with a tone and the board's text
+    const RUN = { culprits: ["CULPRITS", AMB], retrying: ["RETRYING", AMB], failed: ["FAILED", t.blocked], cut_failed: ["CUT FAILED", t.blocked], sync_blocked: ["SYNC BLOCKED", t.blocked], aborted: ["ABORTED", t.blocked], cut_empty: ["CUT EMPTY", t.dim] };
+    const rr = RUN[planeRun?.last_result ?? ""], rat = secOf(planeRun?.last_at);
+    const runEl = !rr ? null : h_flex().id(`rt-run-${tr.project}`).flex_none().mx(12).mb(6).gap(7).items_center().h(24).px(8).rounded(6).bg(rr[1] === t.blocked ? "#2a1218" : "#0e1520")
+      .child(div().flex_none().px(5).rounded(3).text_size(8.5).font_family(mono).font_semibold().text_color(rr[1]).border(1).border_color(rr[1]).child(rr[0]))
+      .child(div().flex_1().min_w(0).truncate().text_size(9.5).font_family(mono).text_color(rr[1] === t.dim ? t.dim : rr[1]).child(planeRun?.last_result_text ?? "LAST RUN"))
+      .when(rat > 0, (e) => e.child(div().flex_none().text_size(9.5).font_family(mono).text_color(t.dim).child(hmin((Date.now() / 1000 - rat) / 60))));
+    return [sign, boardEl, ...(runEl ? [runEl] : []), ...(guardEl ? [guardEl] : [])];
   }
 
   prCard(t, id, pr, o = {}) {
