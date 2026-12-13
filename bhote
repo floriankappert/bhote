@@ -119,7 +119,7 @@ API_CACHE_EVERY|15|int:1:3600|Seconds an answer of GitHub or CircleCI stays in t
 TASK_SYNC|on|bool|Mirror the Linear issues in triage into tasks now and then, through the shared API cache (every API_CACHE_EVERY seconds at most; a source without a key in the secret store is skipped)
 TASK_WRITE|off|bool|Marking a mirrored task done is written back to Linear (the issue moves to the Done state of its team). Other status changes stay local. Off: Linear stays the only one that changes it
 LINEAR_TEAMS||list|Only the issues in triage of these Linear team keys become tasks (e.g. ENG,OPS); empty: all teams the key sees. The key is the secret LINEAR_API_KEY (bhote secret set LINEAR_API_KEY)
-SECRET_BROKER_ALLOW|gh,git|list|The programs the secret broker runs for a process that cannot reach the keychain (a sandboxed agent): by bare name, in a folder below the home folder. The broker runs in your login session (bhote secret broker install, once, in your own terminal); every request is in secret-broker.log (bhote secret broker log)
+SECRET_BROKER_ALLOW|gh,git|list|The policy of the secret broker, for a process that cannot reach the keychain (a sandboxed agent): gh,git (bare: their default subcommands and the secrets GH_TOKEN/GITHUB_TOKEN) or prog[:sub/sub][=VAR/VAR],... The broker reads it only when it is installed (bhote secret broker install [SPEC], in your own terminal), never from this file at run time; every request is in secret-broker.log (bhote secret broker log)
 DEPLOY_EVERY|60|int:15:3600|Seconds between two deployment checks
 DEPLOY_GITHUB|on|bool|Deployment monitor: GitHub Actions (through gh and its login)
 DEPLOY_CIRCLECI|on|bool|Deployment monitor: CircleCI (its API v2, with the CircleCI token)
@@ -145,6 +145,7 @@ CIRCLECI_TOKEN||secret|CircleCI personal API token (else $CIRCLECI_TOKEN, else t
 SECRET_BACKEND|auto|enum:auto:keychain:secret-tool:file|Secret manager (bhote secret): where new values are kept: auto (macOS Keychain, else secret-tool, else an encrypted file) or one of them; a stored value stays where it is
 SECRET_GUARD|warn|enum:off:warn:block|The Claude Code hook integrations/claude/hooks/secret-guard.sh: a prompt that contains a key is only reported (warn) or not sent (block)
 SECRET_CLIP_SECONDS|30|int:5:600|Seconds a copied secret (bhote secret get NAME --clip, Reveal in the Env tab) stays on the clipboard before it is cleared
+ENV_DEFAULT|all|enum:all:match:off|bhote env run without a bound environment: all = every secret with a name of its own as a variable, match = only those whose name appears in the command (env run --all gives all), off = none
 ENV_INJECT|off|bool|Environments (bhote env): a service, dev server or headless agent started by bhote gets the variables of the environment bound to its folder (bhote env bind); the values come from the store, nothing is written anywhere
 WAIT_REMIND|24|int:0:720|Hours after which a waiting task is reminded (0 = never)
 THEME|terminal|enum:terminal:catppuccin:dracula|Colours: terminal (follows the terminal and system theme), catppuccin or dracula (exact colours)

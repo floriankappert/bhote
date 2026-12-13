@@ -218,20 +218,55 @@ if [ $rc = 0 ] && grep -q systemMessage "$T/g3" && ! leak "$T/g3"; then ok "guar
 printf '{"prompt":"my key %s"}' "$GH" | SECRET_GUARD=off bash "$G"; [ $? = 0 ] && ok "guard off: silent" || bad "guard off"
 printf '{"prompt":"nothing special, FOO_KEY=your-key-here"}' | SECRET_GUARD=block bash "$G"; [ $? = 0 ] && ok "guard: no key, no stop" || bad "guard false positive"
 
-# 14) the broker: a process that cannot reach the keychain (FAKE_NO_KC) has its command run by the broker of the login session
+# 14) the broker: a process that cannot reach the keychain (FAKE_NO_KC) has its command run by the broker of the login session, by ITS policy
 SP=herdr-app/mods/bhote/secretstore.py; export BHOTE_BROKER_DIR=$T/broker
+REALHOME=$HOME; mkdir -p "$T/home"; export HOME=$T/home     # (the broker tests run git: never against the real ~/.gitconfig)
 printf 'brk-value-4711' | python3 -I "$SP" set BRK_TEST --stdin >/dev/null 2>&1
-echo "SECRET_BROKER_ALLOW=env,git" >> "$BHOTE_CONFIG"
-python3 -I "$SP" broker run >/dev/null 2>&1 & BP=$!; sleep 1.5
-n=$(FAKE_NO_KC=1 python3 -I "$SP" env run -- env 2>/dev/null | grep -c '^BRK_TEST=brk-value-4711$'); [ "$n" = 1 ] && ok "broker: the command runs with the secret in its environment" || bad "broker run ($n)"
-FAKE_NO_KC=1 python3 -I "$SP" env run -- sh -c 'echo hi' > "$T/b1" 2> "$T/b2"; rc=$?
-[ $rc = 126 ] && ! grep -q '^hi' "$T/b1" && grep -q "not allowed" "$T/b2" && ok "broker: a program outside SECRET_BROKER_ALLOW is refused" || bad "broker allow list ($rc)"
-FAKE_NO_KC=1 python3 -I "$SP" env run -- git -c core.pager=x status >/dev/null 2>&1; [ $? = 126 ] && ok "broker: git -c is refused" || bad "broker git -c"
-FAKE_NO_KC=1 python3 -I "$SP" env run -- git nosuchcmd >/dev/null 2>&1; [ $? = 1 ] && ok "broker: the exit code of the command comes back" || bad "broker exit code"
+printf 'other-value-9' | python3 -I "$SP" set BRK_OTHER --stdin >/dev/null 2>&1
+echo "SECRET_BROKER_ALLOW=sh" >> "$BHOTE_CONFIG"          # (a file must not widen the policy: only the environment of the LaunchAgent does)
+HR=$(mktemp -d "$HOME/.bhote-test.XXXXXX")                 # (the broker only runs in a folder below the home)
+BHOTE_BROKER_ALLOW="env=BRK_TEST,git,sleep=" python3 -I "$SP" broker run >/dev/null 2>&1 & BP=$!
+for _ in $(seq 60); do [ -f "$BHOTE_BROKER_DIR/alive" ] && break; sleep 0.25; done; sleep 0.5
+BR() { (cd "$HR" && FAKE_NO_KC=1 python3 -I "$OLDPWD/$SP" env run -- "$@"); }
+n=$(BR env 2>/dev/null | grep -c '^BRK_TEST=brk-value-4711$'); [ "$n" = 1 ] && ok "broker: the command runs with the secret its policy names" || bad "broker run ($n)"
+BR env 2>/dev/null | grep -q '^BRK_OTHER=' && bad "broker: a secret the policy does not name was handed over" || ok "broker: no other secret is handed over (not the whole default set)"
+BR sh -c 'echo hi' > "$T/b1" 2> "$T/b2"; rc=$?
+[ $rc = 126 ] && ! grep -q '^hi' "$T/b1" && grep -q "not allowed" "$T/b2" && ok "broker: a program outside the policy is refused (and SECRET_BROKER_ALLOW in a file does not widen it)" || bad "broker allow list ($rc)"
+for c in "git -c core.pager=x fetch" "git config --global alias.x !env" "git status" "git --exec-path=/x fetch" "git fetch --upload-pack=evil" "git push --receive-pack=evil" "git clone -c core.sshCommand=x u" "git clone ext::sh" "gh alias set x !env" "gh extension install x/y" "gh auth token"; do
+  BR $c >/dev/null 2>&1; [ $? = 126 ] && ok "broker: refused: $c" || bad "broker: not refused: $c"
+done
+BR git fetch --nosuchoption >/dev/null 2>&1; rc=$?; { [ $rc = 128 ] || [ $rc = 129 ]; } && ok "broker: the exit code of the command comes back" || bad "broker exit code"
+( cd "$HR" && git init -q . && git config core.sshCommand evil ); BR git fetch >/dev/null 2> "$T/b4"; rc=$?
+[ $rc = 126 ] && grep -q "core.sshcommand" "$T/b4" && ok "broker: a repository whose config runs a program (core.sshCommand) is refused" || bad "broker repo config ($rc)"
+( cd "$HR" && git config --unset core.sshCommand && git config credential.helper '!evil' ); BR git fetch >/dev/null 2>&1; [ $? = 126 ] && ok "broker: a repository credential helper is refused" || bad "broker credential helper"
+( cd "$HR" && git config --unset credential.helper && git config alias.zz '!evil' ); BR git fetch --nosuchoption >/dev/null 2>&1; [ $? = 126 ] && ok "broker: a repository alias is refused" || bad "broker repo alias"
+rm -rf "$HR"; HR=$(mktemp -d "$HOME/.bhote-test.XXXXXX")
+# a caller that goes away ends its command in the broker
+( cd "$HR" && FAKE_NO_KC=1 exec python3 -I -c 'import signal, sys; signal.signal(signal.SIGINT, signal.default_int_handler); sys.path.insert(0, sys.argv[1]); import secretstore; sys.exit(secretstore.main(["env", "run", "--", "sleep", "31"]))' "$OLDPWD/herdr-app/mods/bhote" ) >/dev/null 2>&1 & CP=$!
+sleep 2; grep -q "run sleep 31" "$BHOTE_DATA/secret-broker.log" && ok "broker: the command runs" || bad "broker: sleep did not start"
+kill -INT $CP 2>/dev/null; sleep 2
+grep -q "cancelled sleep 31" "$BHOTE_DATA/secret-broker.log" && ! ps -ax -o command= | grep -q "^sleep 31" && ok "broker: a caller that stops ends the command (and its process group) there" || bad "broker cancel"
+rm -rf "$HR"
 kill $BP 2>/dev/null; wait $BP 2>/dev/null
 grep -q "refused sh" "$BHOTE_DATA/secret-broker.log" && grep -q "run env" "$BHOTE_DATA/secret-broker.log" && grep -q "done env rc=0" "$BHOTE_DATA/secret-broker.log" && ! grep -q "brk-value-4711" "$BHOTE_DATA/secret-broker.log" && ok "broker: every request is logged in bhote's data folder, without a value" || bad "broker log"
 touch -t 200001010000 "$BHOTE_BROKER_DIR/alive"      # (a broker that stopped a while ago)
 FAKE_NO_KC=1 python3 -I "$SP" env run -- git --version >/dev/null 2> "$T/b3"; grep -q "no broker runs" "$T/b3" && ok "broker: without one the old behaviour stays, with a hint" || bad "no broker hint"
-unset BHOTE_BROKER_DIR
+unset BHOTE_BROKER_DIR; export HOME=$REALHOME
+python3 -I - "$SP" <<'PY' && ok "policy: bare gh/git get default subcommands and token variables, others only what they name" || bad "policy parse"
+import importlib.util, sys
+s = importlib.util.spec_from_file_location("ss", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+p = m.parse_policy("gh,git:push/fetch=FOO,curl,bad name,x/y")
+assert p["gh"]["subs"] == m.BROKER_DEFAULT_SUBS["gh"] and p["gh"]["vars"] == ["GH_TOKEN", "GITHUB_TOKEN"], p["gh"]
+assert p["git"] == {"subs": ["push", "fetch"], "vars": ["FOO"]}, p["git"]
+assert p["curl"] == {"subs": None, "vars": []}, p["curl"]
+assert "bad name" not in p and "x/y" not in p
+PY
+
+# 15) env run without a bound environment: ENV_DEFAULT=match gives only the secrets the command names
+printf 'aaa-value-1' | python3 -I "$SP" set DFLT_MATCH_A --stdin >/dev/null 2>&1; printf 'bbb-value-2' | python3 -I "$SP" set DFLT_MATCH_B --stdin >/dev/null 2>&1
+o=$(BHOTE_ENV_DEFAULT=match python3 -I "$SP" env run -- sh -c 'env | grep "^DFLT_MATCH_"; : DFLT_MATCH_A'); echo "$o" | grep -q '^DFLT_MATCH_A=' && ! echo "$o" | grep -q '^DFLT_MATCH_B=' && ok "ENV_DEFAULT=match: only the secret the command names" || bad "env match: $o"
+o=$(BHOTE_ENV_DEFAULT=match python3 -I "$SP" env run --all -- sh -c 'env | grep "^DFLT_MATCH_"'); echo "$o" | grep -q '^DFLT_MATCH_A=' && echo "$o" | grep -q '^DFLT_MATCH_B=' && ok "env run --all: every secret, whatever ENV_DEFAULT says" || bad "env --all"
+o=$(python3 -I "$SP" env run -- sh -c 'env | grep "^DFLT_MATCH_"'); echo "$o" | grep -q '^DFLT_MATCH_B=' && ok "ENV_DEFAULT=all (the default) stays as it was" || bad "env all default"
+[ -z "$(BHOTE_ENV_DEFAULT=off python3 -I "$SP" env run -- sh -c 'env | grep "^DFLT_MATCH_"')" ] && ok "ENV_DEFAULT=off: nothing" || bad "env off"
 
 rm -rf "${T:?}"; exit $fail

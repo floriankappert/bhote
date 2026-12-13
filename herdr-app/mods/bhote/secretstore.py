@@ -7,7 +7,7 @@ The rule of this file: a secret value lives in exactly three places, the backend
 op:// reference that is resolved at use time), the memory of this process, and the environment of a command that `env run` starts. It is never printed
 (only masked: first 6 and last 3 characters and the length), never put into an argument of another program, never written into a cache or a log.
 """
-import argparse, base64, fcntl, getpass, glob, hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
+import argparse, base64, fcntl, getpass, glob, hashlib, json, os, re, shlex, shutil, stat, subprocess, sys, tempfile, time
 
 HOME = os.path.expanduser("~")
 CFG = os.environ.get("BHOTE_CONFIG") or os.path.join(HOME, ".config", "bhote", "config")
@@ -900,13 +900,17 @@ DEFAULT_SKIP = {"ANTHROPIC_API_KEY"}          # (it would switch `claude` to API
 AUTO_NAME_RE = re.compile(r"_[0-9a-f]{4}$")     # (a name `bhote secret scan` made up for a key it could not name: GITHUB_TOKEN_66d2)
 
 
-def default_vars():
+def default_vars(cmd=None, everything=False):
     """The environment of every folder without an environment of its own: each secret with a name of its own (CIRCLECI_TOKEN) as the variable of that name.
-    Unreadable ones are left out, never an error. Off with BHOTE_ENV_DEFAULT=off."""
-    if os.environ.get("BHOTE_ENV_DEFAULT") == "off": return {}
+    ENV_DEFAULT (setting or environment) = all (the default: every such secret), match (only those whose name appears in the command, e.g. in a sh -c string;
+    `env run --all` still gives all) or off. Unreadable ones are left out, never an error. Secrets are read one by one, so match reads only what it gives."""
+    mode = os.environ.get("BHOTE_ENV_DEFAULT") or cfg_get("ENV_DEFAULT", "all") or "all"
+    if mode == "off": return {}
+    text = " ".join(cmd or [])
     res = {}
     for sec, e in load_index().items():
         if not NAME_RE.match(sec) or sec in DEFAULT_SKIP or AUTO_NAME_RE.search(sec): continue
+        if mode == "match" and not everything and not re.search(r"(?<![A-Za-z0-9_])" + re.escape(sec) + r"(?![A-Za-z0-9_])", text): continue
         try: v = read_value(sec, e)
         except Exception: v = None
         if v is not None: res[sec] = v
@@ -925,18 +929,34 @@ def _kharka(args, inp=None):
         return None
 
 
-def sync_envs():
+SYNC_STAMP = os.path.join(DIR, "envs.sync")
+
+
+def sync_envs(force=False):
     """The shared pool: the variable -> secret-name references of every environment travel through kharka (bhote.envs/NAME, flat strings:
     updated, deleted, v.VAR=SECRET). The newer 'updated' wins. Stays on each machine: the folders (dirs) and the values of the secrets.
-    A first contact (an environment never synced) merges both sides (local wins on a clash) instead of overwriting. Silent when kharka is away."""
+    A first contact (an environment never synced) merges both sides (local wins on a clash) instead of overwriting. Silent when kharka is away.
+    The network calls run outside the lock of the index (a hanging kharka does not block `secret set`); ls and run sync at most once per
+    BHOTE_ENV_SYNC_TTL seconds (60), also after a failure; a change (force) always syncs."""
+    ttl = int(os.environ.get("BHOTE_ENV_SYNC_TTL", "60") or 0)
+    if not force and ttl > 0:
+        try:
+            if time.time() - os.stat(SYNC_STAMP).st_mtime < ttl: return True
+        except OSError: pass
     out = _kharka(["ls", ENV_COLL, "--entries"])
+    try:
+        os.makedirs(DIR, mode=0o700, exist_ok=True)
+        with open(SYNC_STAMP, "a"): pass
+        os.utime(SYNC_STAMP)
+    except OSError: pass
     if out is None: return False
     remote = {}
     for line in out.decode("utf-8", "replace").splitlines():
         try: j = json.loads(line); n = j["key"].split("/", 1)[1]; v = j["value"]
         except (ValueError, KeyError, IndexError, TypeError): continue
         if NAME_RE.match(n) and isinstance(v, dict) and all(isinstance(x, str) for x in v.values()): remote[n] = v
-    with Index():                     # (the lock of the index also serializes writers of envs.json)
+    pushes = {}
+    with Index():                     # (the lock of the index also serializes writers of envs.json; no network in here)
         es = load_envs(); changed = False; push = {}
         for n, r in remote.items():
             ru = int(r.get("updated", "0") or 0) if str(r.get("updated", "0")).isdigit() else 0
@@ -956,9 +976,18 @@ def sync_envs():
         for n, l in push.items():
             val = {"updated": str(int(l.get("updated", 0)) or int(time.time()))}
             for var, sec in l["vars"].items(): val["v." + var] = sec
-            if _kharka(["put", f"{ENV_COLL}/{n}", "-"], json.dumps(val).encode()) is not None:
-                if not l.get("synced") or int(l.get("updated", 0)) == 0: l["synced"] = True; l["updated"] = int(val["updated"]); changed = True
+            pushes[n] = val
         if changed: save_envs(es)
+    done = {}
+    for n, val in pushes.items():
+        if _kharka(["put", f"{ENV_COLL}/{n}", "-"], json.dumps(val).encode()) is not None: done[n] = int(val["updated"])
+    if done:
+        with Index():
+            es = load_envs(); changed = False
+            for n, u in done.items():
+                l = es.get(n)
+                if l is not None and (not l.get("synced") or int(l.get("updated", 0)) == 0) and int(l.get("updated", 0)) <= u: l["synced"] = True; l["updated"] = u; changed = True
+            if changed: save_envs(es)
     return True
 
 
@@ -968,7 +997,7 @@ def _env_tombstone(name):
 
 def cmd_env(a):
     sub = a.sub
-    if sub in ("ls", "set", "unset", "rm", "run") and not os.environ.get("BHOTE_ENV_SYNC") == "off": sync_envs()
+    if sub in ("ls", "set", "unset", "rm", "run") and not os.environ.get("BHOTE_ENV_SYNC") == "off": sync_envs(force=sub in ("set", "unset", "rm"))
     es = load_envs()
     if sub == "ls":
         rows = [{"name": n, "vars": e["vars"], "dirs": e.get("dirs", [])} for n, e in sorted(es.items())]
@@ -977,27 +1006,40 @@ def cmd_env(a):
         if not rows: print("no environments (bhote env set NAME VAR=SECRET ...)")
     elif sub == "set":
         if not NAME_RE.match(a.name or ""): raise Fail("an environment name is letters, digits and _")
-        e = es.setdefault(a.name, {"vars": {}, "dirs": []}); ix = load_index()
+        ix = load_index(); pairs = []
         for pair in a.rest:
             if "=" not in pair: pair = f"{pair}={pair}"          # NAME alone: the variable has the name of the secret
             var, sec = pair.split("=", 1)
             if not NAME_RE.match(var): raise Fail(f"{var}: not a variable name")
             if sec not in ix: raise Fail(f"{sec}: no such secret (bhote secret ls)")
-            e["vars"][var] = sec
-        e["updated"] = int(time.time()); save_envs(es); sync_envs(); print(f"{a.name}: " + ", ".join(f"{k}={v}" for k, v in e["vars"].items()))
+            pairs.append((var, sec))
+        with Index():                                            # (every write of envs.json happens under the lock of the index: no lost update)
+            es = load_envs(); e = es.setdefault(a.name, {"vars": {}, "dirs": []})
+            for var, sec in pairs: e["vars"][var] = sec
+            e["updated"] = int(time.time()); save_envs(es); shown = dict(e["vars"])
+        sync_envs(force=True); print(f"{a.name}: " + ", ".join(f"{k}={v}" for k, v in shown.items()))
     elif sub == "unset":
-        e = es.get(a.name) or (_ for _ in ()).throw(Fail(f"no environment {a.name}"))
-        for v in a.rest: e["vars"].pop(v, None)
-        e["updated"] = int(time.time()); save_envs(es); sync_envs(); print(f"{a.name}: " + ", ".join(e["vars"]))
+        with Index():
+            es = load_envs(); e = es.get(a.name)
+            if e is None: raise Fail(f"no environment {a.name}")
+            for v in a.rest: e["vars"].pop(v, None)
+            e["updated"] = int(time.time()); save_envs(es); shown = list(e["vars"])
+        sync_envs(force=True); print(f"{a.name}: " + ", ".join(shown))
     elif sub == "rm":
-        if es.pop(a.name, None) is None: raise Fail(f"no environment {a.name}")
-        save_envs(es); _env_tombstone(a.name); print(f"{a.name}: removed")
+        with Index():
+            es = load_envs()
+            if es.pop(a.name, None) is None: raise Fail(f"no environment {a.name}")
+            save_envs(es)
+        _env_tombstone(a.name); print(f"{a.name}: removed")
     elif sub in ("bind", "unbind"):
-        e = es.get(a.name) or (_ for _ in ()).throw(Fail(f"no environment {a.name}"))
         d = os.path.realpath(os.path.expanduser(a.rest[0] if a.rest else os.getcwd()))
-        if sub == "bind" and d not in e.setdefault("dirs", []): e["dirs"].append(d)
-        if sub == "unbind": e["dirs"] = [x for x in e.get("dirs", []) if x != d]
-        save_envs(es); print(f"{a.name}: {sub} {d}")
+        with Index():
+            es = load_envs(); e = es.get(a.name)
+            if e is None: raise Fail(f"no environment {a.name}")
+            if sub == "bind" and d not in e.setdefault("dirs", []): e["dirs"].append(d)
+            if sub == "unbind": e["dirs"] = [x for x in e.get("dirs", []) if x != d]
+            save_envs(es)
+        print(f"{a.name}: {sub} {d}")
     elif sub == "which":
         n = env_for_dir(a.name or os.getcwd())
         if n: print(n)
@@ -1006,35 +1048,61 @@ def cmd_env(a):
         cmd = list(a.rest)
         if cmd and cmd[0] == "--": cmd = cmd[1:]
         name = a.name
-        dflt = False
+        dflt = False; everything = False
         if name == "--": name = None; cmd = list(a.rest)
+        if name == "--all": name = None; everything = True       # (env run --all -- cmd: every secret with a name of its own, whatever ENV_DEFAULT says)
         if name in (None, "--auto", "-"):
             name = env_for_dir(os.getcwd())
             if not name:                               # nothing bound to this folder: the secrets with a name of their own (default_vars)
                 if not cmd: raise Fail("env run [NAME] -- command")
                 dflt = True
         if not cmd: raise Fail("env run NAME -- command")
-        if os.environ.get("BHOTE_BROKER") != "off" and not keychain_reachable():      # (outside the login session: the broker of the login session runs it)
-            if broker_alive(): return broker_run(cmd, None if dflt else name, dflt)
+        if os.environ.get("BHOTE_BROKER") != "off" and not keychain_reachable():      # (outside the login session: the broker of the login session runs it, by its own policy)
+            if broker_alive(): return broker_run(cmd)
             print("bhote: the keychain is not reachable from this process and no broker runs (in your own terminal: bhote secret broker install)", file=sys.stderr)
-        env = dict(os.environ); env.update(default_vars() if dflt else env_vars(name))
+        env = dict(os.environ); env.update(default_vars(cmd, everything) if dflt else env_vars(name))
         try: os.execvpe(cmd[0], cmd, env)
         except OSError as e: raise Fail(f"{cmd[0]}: {e.strerror}")
     else:
-        raise Fail("env ls | set NAME VAR=SECRET... | unset NAME VAR... | rm NAME | bind NAME [dir] | unbind NAME [dir] | which [dir] | run NAME -- cmd")
+        raise Fail("env ls | set NAME VAR=SECRET... | unset NAME VAR... | rm NAME | bind NAME [dir] | unbind NAME [dir] | which [dir] | run [NAME|--all] -- cmd")
 
 
 # ── the broker: commands for processes that cannot reach the keychain ────────────────────────────────────────────────
 # A process outside the login session of the user (a sandboxed agent, ssh, cron) cannot use the macOS Keychain. The broker is a small loop that runs in the
-# login session (a LaunchAgent: `bhote secret broker install`, once, in your own terminal) and runs the commands such a process asks for, with the secrets
-# in their environment, and hands the output back. The protocol is files in a folder of the user (0700): req/<id>.json (argv, cwd, environment), res/<id>.out,
-# .err and, last, .rc. A command the broker runs is the user's own, but not under the sandbox of the one who asked: so only the programs in
-# SECRET_BROKER_ALLOW run (default gh, git), by bare name, in a folder below the home, never with a value of a secret in the answer file except what the
-# program itself prints. Every request is logged in bhote's data folder (secret-broker.log; `bhote secret broker log`): time, the first words of the command, folder, refusals, exit code.
+# login session (a LaunchAgent: `bhote secret broker install`, once, in your own terminal) and runs the commands such a process asks for, and hands the output back.
+# The protocol is files in a folder of the user (0700): req/<id>.json (argv, cwd), res/<id>.out, .err and, last, .rc.
+#
+# What keeps this from being "run anything as me": the POLICY (program, allowed subcommands, the secrets that program gets) is read ONCE, from the environment of
+# the LaunchAgent (written by `broker install` in the user's own terminal), never from a file or a request. The caller chooses neither the secrets nor the
+# environment: a program gets only the variables its policy entry names. The subcommand must be one of the listed ones, right after the program name (no option
+# before it). git and gh run with a clean git configuration (hooks, fsmonitor, aliases, a credential helper or an ssh command in the repository are refused),
+# and options that run programs (--upload-pack, --config ...) are refused. Every request is logged (secret-broker.log): time, first words, folder, refusals, exit code.
+# What stays: the broker still runs as the user, outside the sandbox of the one who asks, and `gh api` can do whatever the token can.
 BROKER_DIR = os.environ.get("BHOTE_BROKER_DIR") or os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share"), "bhote", "broker")
-BROKER_ALLOW = "gh,git"
+BROKER_DEFAULT_SUBS = {"gh": ["pr", "issue", "run", "api", "repo", "release", "workflow", "status", "search"],
+                       "git": ["push", "fetch", "pull", "clone", "ls-remote"]}
+BROKER_DEFAULT_VARS = {"gh": ["GH_TOKEN", "GITHUB_TOKEN"], "git": ["GH_TOKEN", "GITHUB_TOKEN"]}
+BROKER_ALLOW = "gh,git"                 # (bare names: the default subcommands above; spec: prog[:sub/sub][=VAR/VAR],prog...)
 BROKER_LABEL = "dev.bhote.secret-broker"
 BROKER_TIMEOUT = 600
+POLICY = {}
+
+
+def parse_policy(spec):
+    """'gh,git' or 'gh:pr/api=GH_TOKEN,git:push/fetch,curl:=' -> {prog: {"subs": [..] or None (any), "vars": [..]}}. A bare gh or git gets its default
+    subcommands and token variables; any other program must say what it needs (no subcommand list = any subcommand, no variables = no secrets)."""
+    pol = {}
+    for item in (spec or "").split(","):
+        item = item.strip()
+        if not item: continue
+        vs = None
+        if "=" in item:
+            item, v = item.split("=", 1); vs = [x for x in v.split("/") if NAME_RE.match(x)]
+        prog, _, subs = item.partition(":")
+        if not re.fullmatch(r"[A-Za-z0-9._+-]+", prog): continue
+        sl = [s for s in subs.split("/") if re.fullmatch(r"[A-Za-z0-9._-]+", s)] if subs else BROKER_DEFAULT_SUBS.get(prog)
+        pol[prog] = {"subs": sl or None, "vars": vs if vs is not None else BROKER_DEFAULT_VARS.get(prog, [])}
+    return pol
 
 
 def keychain_reachable():
@@ -1052,17 +1120,18 @@ def broker_alive():
     except OSError: return False
 
 
-def broker_run(cmd, name, dflt):
-    """env run through the broker: the answer's output is copied as it comes, the exit code of the command is returned."""
+def broker_run(cmd):
+    """env run through the broker: the answer's output is copied as it comes, the exit code of the command is returned. Only the command and the folder
+    go into the request: what the command gets is the broker's policy, not the caller's wish. A Ctrl-C here stops the command there."""
     import uuid
     rid = uuid.uuid4().hex
-    req = {"id": rid, "argv": cmd, "cwd": os.getcwd(), "env": name, "default": bool(dflt)}
-    write_atomic(os.path.join(BROKER_DIR, "req", rid + ".json"), json.dumps(req))
+    req = {"id": rid, "argv": cmd, "cwd": os.getcwd()}
+    reqf = os.path.join(BROKER_DIR, "req", rid + ".json")
+    write_atomic(reqf, json.dumps(req))
     res = os.path.join(BROKER_DIR, "res", rid)
     pos = {".out": 0, ".err": 0}; sinks = {".out": sys.stdout.buffer, ".err": sys.stderr.buffer}
     end = time.time() + BROKER_TIMEOUT + 60
-    sent = time.time()
-    reqf = os.path.join(BROKER_DIR, "req", rid + ".json")
+    sent = time.time(); got_rc = False
     def drain():
         for ext in pos:
             try:
@@ -1078,14 +1147,18 @@ def broker_run(cmd, name, dflt):
                 if os.path.exists(reqf) and time.time() - sent > 15:       # (the broker takes a request at once: nobody did, it has stopped)
                     raise Fail("the broker did not pick up the request (it stopped? bhote secret broker status; in your own terminal: bhote secret broker install)")
                 time.sleep(0.1); continue
-            drain(); return rc
+            drain(); got_rc = True; return rc
         raise Fail("the broker did not answer (bhote secret broker status)")
     finally:
+        if not got_rc:
+            try: open(res + ".cancel", "w").close()                      # (the caller went away: the broker ends the command)
+            except OSError: pass
         for ext in (".out", ".err", ".rc"):
             try: os.unlink(res + ext)
             except OSError: pass
-        try: os.unlink(os.path.join(BROKER_DIR, "req", rid + ".json"))
-        except OSError: pass
+        for p in (reqf, reqf[:-5] + ".claimed"):
+            try: os.unlink(p)
+            except OSError: pass
 
 
 BROKER_LOG = os.path.join(os.environ.get("BHOTE_DATA") or os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share"), "bhote"), "secret-broker.log")
@@ -1107,35 +1180,107 @@ def _words(argv, n=3):
     return " ".join(x[:60] for x in argv[:n]) if isinstance(argv, list) else "?"
 
 
-def _git_unsafe(args):
-    """Options of git before its subcommand that run programs (-c core.sshCommand=..., a changed exec path)."""
-    for a in args:
-        if not a.startswith("-"): return False
-        if a in ("-c", "--config-env", "--exec-path") or a.startswith(("--config-env=", "--exec-path=")) or (a.startswith("-c") and not a.startswith("--")): return True
-    return False
+GIT_BAD_ARG = re.compile(r"^(--upload-pack|--receive-pack|--exec|--config|--template|--ssh-command)(=|$)|^(ext|fd)::")
+CFG_BAD = re.compile(r"^(core\.(sshcommand|fsmonitor|hookspath|gitproxy|askpass|pager|editor|alternaterefscommand)$|credential(\.|$)|alias\.|include(if)?\.|gpg\.|"
+                     r"sequence\.editor$|diff\..*\.(command|textconv)$|filter\..*\.(clean|smudge|process)$|merge\..*\.driver$|submodule\..*\.update$|"
+                     r".*\.(uploadpack|receivepack|proxy|vcs)$|http\..*proxy$)")
+SAFE_GLOBAL = re.compile(r"^(user\.(name|email)|pull\.(rebase|ff)|push\.(default|autosetupremote|followtags)|fetch\.prune|init\.defaultbranch|url\..+\.(pushinsteadof|insteadof))$")
 
 
-def _broker_handle(path):
+def _bad_args(prog, args):
+    """Arguments that make git or gh run a program of the caller's choice."""
+    if prog != "git": return None
+    sub = args[0] if args else ""
+    for a in args[1:]:
+        if GIT_BAD_ARG.match(a) or (sub == "clone" and a in ("-u", "-c")): return f"git option {a[:30]} runs programs"
+    return None
+
+
+def _repo_config_problem(cwd):
+    """A repository whose own configuration would make git or gh run something (an ssh command, a credential helper, a filter, an alias ...): the key that does, or None.
+    Read with a clean global configuration; listing the configuration runs nothing."""
+    try:
+        r = subprocess.run(["git", "config", "--list", "-z"], cwd=cwd, capture_output=True, timeout=10,
+                           env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": HOME, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"})
+    except (OSError, subprocess.SubprocessError): return None
+    if r.returncode != 0: return None          # (not a repository)
+    for e in r.stdout.decode("utf-8", "replace").split("\0"):
+        k = e.split("\n", 1)[0].lower()
+        if k and CFG_BAD.match(k): return k
+    return None
+
+
+def broker_gitconfig():
+    """The git configuration of the broker (GIT_CONFIG_GLOBAL): the harmless settings of the user's own (name, email, pull and push behaviour, url rewrites) and
+    the token of gh as credential helper. Nothing of the user's ~/.gitconfig that runs a program."""
+    path = os.path.join(BROKER_DIR, "gitconfig")
+    try: os.unlink(path)
+    except OSError: pass
+    try: r = subprocess.run(["git", "config", "--global", "-z", "--list"], capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError): r = None
+    def add(k, v): subprocess.run(["git", "config", "--file", path, "--add", k, v], capture_output=True, timeout=10, env={"PATH": os.environ.get("PATH", ""), "HOME": HOME})
+    for e in (r.stdout.decode("utf-8", "replace").split("\0") if r and r.returncode == 0 else []):
+        if "\n" in e:
+            k, v = e.split("\n", 1)
+            if SAFE_GLOBAL.match(k.lower()): add(k, v)
+    add("credential.helper", ""); add("credential.helper", "!gh auth git-credential")
+    try: os.chmod(path, 0o600)
+    except OSError: pass
+    return path
+
+
+def _broker_env(entry, gitcfg):
+    """The environment of a brokered command: the environment of the broker (not of the caller), a clean git and gh setup, and the secrets its policy entry names."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GH_", "BHOTE_BROKER"))}
+    env.update({"BHOTE_BROKER": "off", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": gitcfg, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true", "GIT_EDITOR": "true",
+                "GIT_PAGER": "cat", "PAGER": "cat", "GH_PAGER": "cat", "GH_EDITOR": "true", "GH_BROWSER": "true", "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1",
+                "GIT_CONFIG_COUNT": "4", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": "/dev/null", "GIT_CONFIG_KEY_1": "core.fsmonitor", "GIT_CONFIG_VALUE_1": "false",
+                "GIT_CONFIG_KEY_2": "protocol.ext.allow", "GIT_CONFIG_VALUE_2": "never", "GIT_CONFIG_KEY_3": "protocol.fd.allow", "GIT_CONFIG_VALUE_3": "never"})
+    ix = load_index(); got = []
+    for var in entry["vars"]:
+        e = ix.get(var); v = read_value(var, e) if e else None
+        if v is not None: env[var] = v; got.append(var)
+    return env, got
+
+
+def _kill_group(p):
+    import signal
+    try: os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        try: p.kill()
+        except OSError: pass
+
+
+def _broker_handle(path, gitcfg):
     import threading
     rid = os.path.basename(path)[:-5]
+    claimed = path[:-5] + ".claimed"
+    try: os.rename(path, claimed)                  # (one thread gets the request: a second scan finds nothing)
+    except OSError: return
     res = os.path.join(BROKER_DIR, "res", rid)
     def finish(rc, msg=""):
         if msg:
             with open(res + ".err", "ab") as f: f.write((msg + "\n").encode())
         write_atomic(res + ".rc", str(rc))
     try:
-        st = os.stat(path)
-        if st.st_uid != os.getuid() or st.st_mode & 0o022:
-            _broker_log(f"refused {rid}: the request file is not the user's own (owner or permissions)"); os.unlink(path); return
-        req = json.load(open(path)); os.unlink(path)
+        st = os.lstat(claimed)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022:
+            _broker_log(f"refused {rid}: the request file is not the user's own (owner, type or permissions)"); os.unlink(claimed); return
+        req = json.load(open(claimed)); os.unlink(claimed)
         argv, cwd = req.get("argv"), os.path.realpath(req.get("cwd") or "")
         if not re.fullmatch(r"[0-9a-f]{32}", str(req.get("id", ""))) or req["id"] != rid: _broker_log(f"refused {rid}: bad request id"); return
-        allow = [x.strip() for x in (cfg_get("SECRET_BROKER_ALLOW", BROKER_ALLOW) or BROKER_ALLOW).split(",") if x.strip()]
         if not isinstance(argv, list) or not argv or not all(isinstance(x, str) for x in argv): return finish(126, "bhote broker: no command")
-        if "/" in argv[0] or argv[0] not in allow:
-            _broker_log(f"refused {_words(argv)} in {cwd}: {argv[0][:30]} is not in SECRET_BROKER_ALLOW"); return finish(126, f"bhote broker: {argv[0]} is not allowed (SECRET_BROKER_ALLOW={','.join(allow)}; bhote config set SECRET_BROKER_ALLOW ...)")
-        if argv[0] == "git" and _git_unsafe(argv[1:]): _broker_log(f"refused {_words(argv)} in {cwd}: git option that runs programs"); return finish(126, "bhote broker: git -c / --config-env / --exec-path before the subcommand are not allowed here")
-        if not (cwd == HOME or cwd.startswith(HOME + os.sep)) or not os.path.isdir(cwd): _broker_log(f"refused {_words(argv)} in {cwd}: folder outside the home folder"); return finish(126, "bhote broker: the folder must be below the home folder")
+        prog = argv[0]; entry = POLICY.get(prog)
+        if "/" in prog or entry is None:
+            _broker_log(f"refused {_words(argv)} in {cwd}: {prog[:30]} is not in the policy")
+            return finish(126, f"bhote broker: {prog} is not allowed (policy: {','.join(POLICY)}; change it in your own terminal: bhote secret broker install SPEC)")
+        if entry["subs"] is not None and (len(argv) < 2 or argv[1] not in entry["subs"]):
+            _broker_log(f"refused {_words(argv)} in {cwd}: subcommand not in the policy")
+            return finish(126, f"bhote broker: {prog} {argv[1][:30] if len(argv) > 1 else ''}: only {prog} {', '.join(entry['subs'])} is allowed here (directly after {prog}, no option before it)")
+        bad = _bad_args(prog, argv[1:])
+        if bad: _broker_log(f"refused {_words(argv)} in {cwd}: {bad}"); return finish(126, f"bhote broker: {bad}")
+        home = os.path.realpath(HOME)       # (cwd is resolved: a home behind a symlink, /var -> /private/var, must compare resolved too)
+        if not (cwd == home or cwd.startswith(home + os.sep)) or not os.path.isdir(cwd): _broker_log(f"refused {_words(argv)} in {cwd}: folder outside the home folder"); return finish(126, "bhote broker: the folder must be below the home folder")
         # macOS keeps the folders Documents, Desktop, Downloads (and others) from a process that was not allowed: the open() of the folder then waits for an answer
         # that does not come, and so does the program in it. A look into the folder first turns the silent hang into a message (and may bring up the question).
         probe = []
@@ -1143,25 +1288,30 @@ def _broker_handle(path):
             try: os.listdir(cwd); probe.append(True)
             except OSError: probe.append(False)
         tp = threading.Thread(target=look, daemon=True); tp.start(); tp.join(8)
-        if not probe:
+        if not probe or not probe[0]:
             _broker_log(f"refused {_words(argv)} in {cwd}: the folder does not open (macOS privacy: Files and Folders / Full Disk Access for {sys.executable})")
             return finish(126, f"bhote broker: the folder {cwd} does not open for the broker: macOS keeps it back (Documents, Desktop, Downloads ...). Allow {sys.executable} under System Settings > Privacy & Security > Files and Folders (or Full Disk Access), then try again.")
-        try:
-            name = req.get("env") or (None if req.get("default") else env_for_dir(cwd))
-            env = dict(os.environ); env["BHOTE_BROKER"] = "off"
-            env.update(env_vars(name) if name else default_vars())
+        if prog in ("git", "gh"):
+            key = _repo_config_problem(cwd)
+            if key: _broker_log(f"refused {_words(argv)} in {cwd}: the repository sets {key}"); return finish(126, f"bhote broker: this repository's own configuration sets {key}, which can run a program: not here (remove it, or run the command yourself)")
+        try: env, got = _broker_env(entry, gitcfg)
         except Fail as e: _broker_log(f"failed {_words(argv)} in {cwd}: {e}"); return finish(1, f"bhote: {e}")
-        t0 = time.time(); _broker_log(f"run {_words(argv)} in {cwd} (env {name or 'default secrets'}: {len(env) - len(os.environ)} variables)")
-        p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        t0 = time.time(); _broker_log(f"run {_words(argv)} in {cwd} (variables: {', '.join(got) or 'none'})")
+        p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def pump(src, ext):
             with open(res + ext, "ab", buffering=0) as f:
                 for chunk in iter(lambda: src.read1(4096), b""): f.write(chunk)
         ts = [threading.Thread(target=pump, args=(p.stdout, ".out"), daemon=True), threading.Thread(target=pump, args=(p.stderr, ".err"), daemon=True)]
         for t in ts: t.start()
-        try: rc = p.wait(timeout=BROKER_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            p.kill(); rc = 124
-        for t in ts: t.join(5)
+        rc = None; deadline = t0 + BROKER_TIMEOUT
+        while rc is None:
+            try: rc = p.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                if os.path.exists(res + ".cancel"): _kill_group(p); p.wait(); rc = 130; _broker_log(f"cancelled {_words(argv, 2)} (the caller went away)")
+                elif time.time() > deadline: _kill_group(p); p.wait(); rc = 124
+        for t in ts: t.join(30)
+        try: os.unlink(res + ".cancel")
+        except OSError: pass
         _broker_log(f"done {_words(argv, 2)} rc={rc} in {time.time() - t0:.1f}s")
         finish(rc)
     except FileNotFoundError as e:
@@ -1174,20 +1324,31 @@ def _broker_handle(path):
 
 def broker_serve():
     import threading
+    global POLICY
+    POLICY = parse_policy(os.environ.get("BHOTE_BROKER_ALLOW") or BROKER_ALLOW)     # (once: from the LaunchAgent, never from a file or a request)
     for d in ("req", "res"): os.makedirs(os.path.join(BROKER_DIR, d), mode=0o700, exist_ok=True)
     os.chmod(BROKER_DIR, 0o700)
+    gitcfg = broker_gitconfig()
+    desc = ["%s:%s" % (k, "/".join(v["subs"] or ["*"])) for k, v in POLICY.items()]
+    _broker_log("broker started, policy: " + ",".join(desc))
     last = 0
     while True:
         if time.time() - last >= 5:
             write_atomic(os.path.join(BROKER_DIR, "alive"), str(os.getpid())); last = time.time()
-            for f in glob.glob(os.path.join(BROKER_DIR, "res", "*")):      # (what nobody took within an hour)
+            for f in glob.glob(os.path.join(BROKER_DIR, "res", "*")) + glob.glob(os.path.join(BROKER_DIR, "req", "*.claimed")):      # (what nobody took within an hour)
                 try:
                     if time.time() - os.stat(f).st_mtime > 3600: os.unlink(f)
                 except OSError: pass
         for f in sorted(glob.glob(os.path.join(BROKER_DIR, "req", "*.json"))):
-            threading.Thread(target=_broker_handle, args=(f,), daemon=True).start()
+            threading.Thread(target=_broker_handle, args=(f, gitcfg), daemon=True).start()
             time.sleep(0.05)
         time.sleep(0.2)
+
+
+def _plist_policy(plist):
+    try: m = re.search(r"BHOTE_BROKER_ALLOW</key>\s*<string>(.*?)</string>", open(plist).read(), re.S)
+    except OSError: return None
+    return m.group(1).replace("&lt;", "<").replace("&amp;", "&") if m else None
 
 
 def cmd_broker(a):
@@ -1200,28 +1361,34 @@ def cmd_broker(a):
         except OSError: lines = []
         print("\n".join(lines[-40:]) if lines else f"no requests yet ({BROKER_LOG})"); return 0
     if act == "status":
-        print(f"broker: {'running' if broker_alive() else 'not running'}  ·  keychain reachable from here: {'yes' if keychain_reachable() else 'no'}  ·  allowed: {cfg_get('SECRET_BROKER_ALLOW', BROKER_ALLOW)}")
+        pol = _plist_policy(plist)
+        print(f"broker: {'running' if broker_alive() else 'not running'}  ·  keychain reachable from here: {'yes' if keychain_reachable() else 'no'}  ·  policy of the installed agent: {pol or '(not installed)'}"
+              + (f"  ·  config now says {cfg_get('SECRET_BROKER_ALLOW', BROKER_ALLOW)} (takes effect with: bhote secret broker install)" if pol and pol != cfg_get('SECRET_BROKER_ALLOW', BROKER_ALLOW) else ""))
         return 0 if broker_alive() else 1
     if sys.platform != "darwin": raise Fail("the broker is for macOS (the keychain of the login session); other systems have no use for it")
     if act == "install":
         if not keychain_reachable(): raise Fail("run this in your own terminal (the login session), not from a sandboxed or background process: the broker has to live there")
+        spec = a.spec or cfg_get("SECRET_BROKER_ALLOW", BROKER_ALLOW) or BROKER_ALLOW
+        if not parse_policy(spec): raise Fail("the policy is empty or malformed: gh,git or prog[:sub/sub][=VAR/VAR],... (for example gh:pr/api=GH_TOKEN,git:push/fetch)")
         me = os.path.abspath(__file__)
+        esc = spec.replace("&", "&amp;").replace("<", "&lt;")
         body = ('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n'
                 f'<key>Label</key><string>{BROKER_LABEL}</string>\n<key>ProgramArguments</key><array><string>{sys.executable}</string><string>{me}</string><string>broker</string><string>run</string></array>\n'
-                f'<key>EnvironmentVariables</key><dict><key>PATH</key><string>{HOME}/.cargo/bin:{HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>\n'
+                f'<key>EnvironmentVariables</key><dict><key>PATH</key><string>{HOME}/.cargo/bin:{HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>'
+                f'<key>BHOTE_BROKER_ALLOW</key><string>{esc}</string></dict>\n'
                 '<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>\n</dict></plist>\n')
         write_atomic(plist, body, 0o644)
         subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{BROKER_LABEL}"], capture_output=True)
         r = subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", plist], capture_output=True, text=True)
         if r.returncode != 0: raise Fail(f"launchctl bootstrap failed: {r.stderr.strip()[:200]}")
-        print(f"broker: installed ({BROKER_LABEL}); allowed programs: {cfg_get('SECRET_BROKER_ALLOW', BROKER_ALLOW)} (bhote config set SECRET_BROKER_ALLOW gh,git,curl to change)")
+        print(f"broker: installed ({BROKER_LABEL}); policy: {spec}")
         return 0
     if act == "uninstall":
         subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{BROKER_LABEL}"], capture_output=True)
         try: os.unlink(plist)
         except OSError: pass
         print("broker: removed"); return 0
-    raise Fail("broker run | status | log | install | uninstall")
+    raise Fail("broker run | status | log | install [SPEC] | uninstall")
 
 
 # ── main ───────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1252,7 +1419,7 @@ def main(argv):
     add("sync", cmd_sync, ("--machine", {}), ("--both", {"action": "store_true"}), ("--dry-run", {"action": "store_true"}))
     add("export", cmd_export, pos=name)
     add("env", cmd_env)
-    add("broker", cmd_broker, pos=[("action", {"nargs": "?"})])
+    add("broker", cmd_broker, pos=[("action", {"nargs": "?"}), ("spec", {"nargs": "?"})])
     argv = list(argv)
     if argv[:1] == ["env"]:       # (by hand: argparse mangles the -- before the command of env run)
         rest = argv[1:]; post = []
