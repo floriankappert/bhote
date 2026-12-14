@@ -1089,7 +1089,7 @@ POLICY = {}
 
 
 def parse_policy(spec):
-    """'gh,git' or 'gh:pr/api=GH_TOKEN,git:push/fetch,curl:=' -> {prog: {"subs": [..] or None (any), "vars": [..]}}. A bare gh or git gets its default
+    """'gh,git' or 'gh:pr/api=GH_TOKEN,git:push/fetch,curl=IMS_PROD_API_KEY:IMS_PROD_READ_API_KEY' -> {prog: {"subs": [..] or None (any), "vars": [..]}}. A variable is VAR (the secret of the same name) or VAR:SECRET. A bare gh or git gets its default
     subcommands and token variables; any other program must say what it needs (no subcommand list = any subcommand, no variables = no secrets)."""
     pol = {}
     for item in (spec or "").split(","):
@@ -1097,7 +1097,7 @@ def parse_policy(spec):
         if not item: continue
         vs = None
         if "=" in item:
-            item, v = item.split("=", 1); vs = [x for x in v.split("/") if NAME_RE.match(x)]
+            item, v = item.split("=", 1); vs = [x for x in v.split("/") if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,79}(:[A-Za-z_][A-Za-z0-9_]{0,79})?", x)]     # (VAR, or VAR:SECRET when the variable has another name than the secret)
         prog, _, subs = item.partition(":")
         if not re.fullmatch(r"[A-Za-z0-9._+-]+", prog): continue
         sl = [s for s in subs.split("/") if re.fullmatch(r"[A-Za-z0-9._-]+", s)] if subs else BROKER_DEFAULT_SUBS.get(prog)
@@ -1237,8 +1237,9 @@ def _broker_env(entry, gitcfg):
                 "GIT_CONFIG_COUNT": "4", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": "/dev/null", "GIT_CONFIG_KEY_1": "core.fsmonitor", "GIT_CONFIG_VALUE_1": "false",
                 "GIT_CONFIG_KEY_2": "protocol.ext.allow", "GIT_CONFIG_VALUE_2": "never", "GIT_CONFIG_KEY_3": "protocol.fd.allow", "GIT_CONFIG_VALUE_3": "never"})
     ix = load_index(); got = []
-    for var in entry["vars"]:
-        e = ix.get(var); v = read_value(var, e) if e else None
+    for item in entry["vars"]:
+        var, _, sec = item.partition(":"); sec = sec or var
+        e = ix.get(sec); v = read_value(sec, e) if e else None
         if v is not None: env[var] = v; got.append(var)
     return env, got
 

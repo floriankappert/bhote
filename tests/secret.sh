@@ -225,11 +225,12 @@ printf 'brk-value-4711' | python3 -I "$SP" set BRK_TEST --stdin >/dev/null 2>&1
 printf 'other-value-9' | python3 -I "$SP" set BRK_OTHER --stdin >/dev/null 2>&1
 echo "SECRET_BROKER_ALLOW=sh" >> "$BHOTE_CONFIG"          # (a file must not widen the policy: only the environment of the LaunchAgent does)
 HR=$(mktemp -d "$HOME/.bhote-test.XXXXXX")                 # (the broker only runs in a folder below the home)
-BHOTE_BROKER_ALLOW="env=BRK_TEST,git,sleep=" python3 -I "$SP" broker run >/dev/null 2>&1 & BP=$!
+BHOTE_BROKER_ALLOW="env=BRK_TEST/BRK_ALIAS:BRK_OTHER,git,sleep=" python3 -I "$SP" broker run >/dev/null 2>&1 & BP=$!
 for _ in $(seq 60); do [ -f "$BHOTE_BROKER_DIR/alive" ] && break; sleep 0.25; done; sleep 0.5
 BR() { (cd "$HR" && FAKE_NO_KC=1 python3 -I "$OLDPWD/$SP" env run -- "$@"); }
 n=$(BR env 2>/dev/null | grep -c '^BRK_TEST=brk-value-4711$'); [ "$n" = 1 ] && ok "broker: the command runs with the secret its policy names" || bad "broker run ($n)"
-BR env 2>/dev/null | grep -q '^BRK_OTHER=' && bad "broker: a secret the policy does not name was handed over" || ok "broker: no other secret is handed over (not the whole default set)"
+BR env 2>/dev/null | grep -q '^BRK_OTHER=' && bad "broker: a secret the policy names only under another variable was handed over under its own name" || ok "broker: no other secret is handed over (not the whole default set)"
+BR env 2>/dev/null | grep -q '^BRK_ALIAS=other-value-9$' && ok "broker: VAR:SECRET gives the variable the value of another secret" || bad "broker VAR:SECRET"
 BR sh -c 'echo hi' > "$T/b1" 2> "$T/b2"; rc=$?
 [ $rc = 126 ] && ! grep -q '^hi' "$T/b1" && grep -q "not allowed" "$T/b2" && ok "broker: a program outside the policy is refused (and SECRET_BROKER_ALLOW in a file does not widen it)" || bad "broker allow list ($rc)"
 for c in "git -c core.pager=x fetch" "git config --global alias.x !env" "git status" "git --exec-path=/x fetch" "git fetch --upload-pack=evil" "git push --receive-pack=evil" "git clone -c core.sshCommand=x u" "git clone ext::sh" "gh alias set x !env" "gh extension install x/y" "gh auth token"; do
@@ -260,6 +261,7 @@ assert p["gh"]["subs"] == m.BROKER_DEFAULT_SUBS["gh"] and p["gh"]["vars"] == ["G
 assert p["git"] == {"subs": ["push", "fetch"], "vars": ["FOO"]}, p["git"]
 assert p["curl"] == {"subs": None, "vars": []}, p["curl"]
 assert "bad name" not in p and "x/y" not in p
+assert m.parse_policy("sh=IMS_KEY:IMS_READ,env=A")["sh"]["vars"] == ["IMS_KEY:IMS_READ"] and m.parse_policy("sh=A:B:C")["sh"]["vars"] == []
 PY
 
 # 15) env run without a bound environment: ENV_DEFAULT=match gives only the secrets the command names
