@@ -4326,6 +4326,9 @@ export default class Bhote extends View {
     // the slot the last flight left from (a hotfix has none); it is the last flight's row and never shows a second time among the departures, not even while
     // its carrier is still listed as open right after the merge
     const lastSlot = last && !last.hot ? all.filter((d) => d.since < d.dm && Date.now() - d.since * MINUTE_MS <= last.at * 1000 + LAST_SLOT_GRACE_MS).sort((a, b) => a.since - b.since)[0] : null;
+    // the cut for the open flight ran and found nothing (the run record says cut_empty for exactly this departure): the flight is empty, no overdue cut; what merged after the gate flies with the next one
+    const cutIso = Date.parse(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z/.exec(planeRun?.last_result_text ?? "")?.[0] ?? "");
+    const cutEmpty = (d) => !car && planeRun?.last_result === "cut_empty" && Number.isFinite(cutIso) && Math.abs(cutIso - Date.now()) < 12 * 60 * MINUTE_MS && clockOf(cutIso / 1000) === d.at;   // (also while it is "departing": nothing is on it)
     const first = (d) => d === cd || d === leaving;
     const slots = all.filter((d) => d !== lastSlot && (first(d) || !(d.since < d.dm))).sort((a, b) => (first(b) - first(a)) || a.dm - b.dm);
 
@@ -4352,6 +4355,7 @@ export default class Bhote extends View {
         const e = this.checkEstimate(car.checks);
         return state(`DISPATCHING · CI ${e.finished}/${e.total}`, BLU, null, toGo);
       }
+      if (cutEmpty(d)) return state("BOARDING CLOSED · NO LOAD", t.muted, null, d === leaving ? `+${hmin(d.since)}` : toGo);
       if (d === leaving) return state("DEPARTING", AMB, null, `+${hmin(d.since)}`);
       if (d !== openSlot) return state("NOT OPEN YET", t.dim, 0.55, slots[i - 1]?.cutAt ?? "");
       if (d.dm > PLANE_CUT) return state("BOARDING OPEN", GRN, null, hmin(d.dm - PLANE_CUT));
@@ -4447,7 +4451,8 @@ export default class Bhote extends View {
             : `${riders.length} package${riders.length === 1 ? "" : "s"}${minKnown ? ` · ${mins} / 75 min` : total ? ` · ${fmt(total)} lines` : ""} · small to big`));
     };
     // a departure's passengers: the riders fly with the carrier's or the leaving departure; the open slot takes the rest of develop (all riders while there is no carrier)
-    const paxFor = (d) => d === cd || d === leaving ? tr.riders : d === openSlot ? (car ? later : tr.riders) : [];
+    const cutSlot = slots.find(cutEmpty), afterCut = cutSlot ? slots[slots.indexOf(cutSlot) + 1] : null;
+    const paxFor = (d) => cutEmpty(d) ? [] : d === cd || d === leaving ? tr.riders : d === openSlot ? (car ? later : tr.riders) : d === afterCut ? tr.riders : [];   // (the gate of the open flight closed empty: its riders fly with the next one)
     const box = (id) => v_flex().id(id).flex_none().mx(10).my(4).rounded(8).bg("#05070a").border(1).border_color(t.border).overflow_hidden();
     const flownLine = (id, at, f, arrivals) => line(id, at, `PR-${f.number}`, flownState(f, arrivals), { open: f.url, pax: f.riders, hot: f.hot });
 
