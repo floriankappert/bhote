@@ -53,3 +53,16 @@ placement = "popup"
 width = "70%"
 height = "70%"
 command = ["sh", "search.sh"]
+
+[[actions]]
+id = "md-open"
+title = "Bhote: open Markdown (selected path)"
+contexts = ["global"]
+command = ["sh", "md_open.sh"]
+
+# a Ctrl+click on a file:// hyperlink to a Markdown file (the path of a Claude answer as an OSC 8 link) opens it in glowed
+[[link_handlers]]
+id = "md-file"
+title = "Open Markdown in glowed"
+pattern = "^file://[^#?]*\\.(md|markdown)([#?].*)?$"
+action = "md-open"
