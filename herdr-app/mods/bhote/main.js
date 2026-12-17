@@ -2274,15 +2274,16 @@ export default class Bhote extends View {
     // the thin bar as before, its figure above it at the right end
     // The weekly limit looks ahead: if the use of the week so far went on at the same pace, where would it stand when the week ends? Green up to 70 %, yellow up
     // to 90, orange up to 100, red above. (In the first 4 hours of a week the pace says nothing yet: the bar goes by the figure itself.)
-    const projection = (w) => {
+    // The 5-hour limit looks ahead the same way (no pace in its first 15 minutes).
+    const projection = (w, week = true) => {
       const end = Date.parse(w?.resets ?? ""); if (!(end > 0)) return null;
-      const span = 7 * 86400000, el = (Date.now() - (end - span)) / span;
-      if (!(el > 4 / 168) || el > 1) return null;
+      const span = week ? 7 * 86400000 : 5 * 3600000, el = (Date.now() - (end - span)) / span;
+      if (!(el > (week ? 4 / 168 : 1 / 20)) || el > 1) return null;
       return (w.used ?? 0) / el;
     };
     const paceColor = (p) => (p <= 70 ? (t.ansi2 ?? t.done) : p <= 90 ? "#e5c07b" : p <= 100 ? "#f08a24" : t.blocked);
     const cell = (w, week) => { const u = w?.used ?? 0;
-      const proj = week ? projection(w) : null;
+      const proj = projection(w, week);
       const col = proj != null ? paceColor(proj) : colorOf(u);
       return v_flex().flex_1().min_w(0).gap(2)
         .child(h_flex().items_center().gap(4)
@@ -2296,7 +2297,9 @@ export default class Bhote extends View {
             .child(div().w(`${Math.max(0, Math.min(100, proj) - Math.min(100, u))}%`).h(5).rounded(3).bg(col).opacity(0.3))))
           .child(h_flex().absolute().inset_0().children([0, 1, 2, 3, 4, 5, 6].map((i) => div().flex_1().h_full().when(i < 6, (e) => e.border_r(1).border_color(t.chrome)))))
           // the 5-hour limit is divided into its five hours the same way
-          : div().relative().w_full().h(5).flex_none().child(progress(t, u / 100, colorOf(u), "100%"))
+          : div().relative().w_full().h(5).flex_none().child(progress(t, u / 100, col, "100%"))
+            .when(proj != null && proj > u, (e) => e.child(h_flex().absolute().inset_0().child(div().w(`${Math.min(100, u)}%`).flex_none())
+              .child(div().w(`${Math.max(0, Math.min(100, proj) - Math.min(100, u))}%`).h(5).rounded(3).bg(col).opacity(0.3))))
             .child(h_flex().absolute().inset_0().children([0, 1, 2, 3, 4].map((i) => div().flex_1().h_full().when(i < 4, (e) => e.border_r(1).border_color(t.chrome)))))); };
     const name = (a) => a.profile === "claude" ? "Main" : "Alternative";
     // folded: the divider carries per account the 5-hour and the week figure, in the colour of the higher one
