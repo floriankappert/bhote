@@ -5894,7 +5894,7 @@ export default class Bhote extends View {
   // The deployment that runs for a branch (an agent's), or null.
   // (a branch name alone is not enough: main of IMS must not turn the card of an agent on main of Marketing yellow, so the project has to be the space's)
   deployOf(branch, sha, space) {
-    try { return (shared("bhote.depRun") ?? []).find((x) => (branch && x.branch === branch && this.spaceInProject(space, x.project)) || (sha && x.sha && x.sha === sha)) ?? null; } catch (_e) { return null; }
+    try { return (shared("bhote.depRun") ?? []).find((x) => (branch && x.branch === branch && this.spaceInProject(space, x.project)) || (!branch && sha && x.sha && x.sha === sha)) ?? null; } catch (_e) { return null; }
   }
 
   // Does the space (an agent's folder name: IMS-wt2, bilendo-marketing) belong to the project? True when either is unknown.
