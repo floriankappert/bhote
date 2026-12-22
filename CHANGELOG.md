@@ -6,7 +6,7 @@ uses [semantic versioning](https://semver.org/). Each release's section is also 
 ## [Unreleased]
 
 ### Fixed
-- **Flight board: a flight that left early is no longer "CUT OVERDUE".** The last flight now takes the slot it was cut for, also when it was merged before the departure time (`early_departure`); the next slot shows as next.
+- **Flight board: a flight that left early is no longer "CUT OVERDUE".** The last flight now takes the slot it was cut for, also when it was merged before the departure time (`early_departure`); the next slot shows as next, and the row of an early flight names when it really left.
 
 ### Added
 - **Dashboard: single runs are compact rows.** A test run or deployment that belongs to no pull request has no card of its own any more: one framed line (a spinner, its name, where and since when, percent and time left) over a thin bar. A CircleCI pipeline whose workflows are the checks of a pull request is no longer listed a second time beside that card. CI runs name no machine, and the labels under the stages and check segments are no longer cut off.

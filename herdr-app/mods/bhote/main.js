@@ -4338,6 +4338,8 @@ export default class Bhote extends View {
     // the slot the last flight flew for (it may have left early); it is the last flight's row and never shows a second time among the departures, not even while
     // its carrier is still listed as open right after the merge
     const lastSlot = flownSlot(tr, all);
+    // (left before its slot: the row names when it really left, a time still to come would read as if it had flown in the future)
+    const leftEarly = !!lastSlot && (lastSlot.since < lastSlot.dm ? Date.now() - lastSlot.since * MINUTE_MS : Date.now() + lastSlot.dm * MINUTE_MS) > last.at * 1000 + MINUTE_MS;
     // check-in goes to one flight only: the first whose boarding has not closed (a pull request merged now flies with it); the ones after it are not open yet
     const openSlot = all.filter((d) => !(d.since < d.dm) && d !== cd && d !== leaving && d !== lastSlot).sort((a, b) => a.dm - b.dm)[0];
     // the cut for the open flight ran and found nothing (the run record says cut_empty for exactly this departure): the flight is empty, no overdue cut; what merged after the gate flies with the next one
@@ -4478,7 +4480,7 @@ export default class Bhote extends View {
         .children((tr.arrived ?? []).slice(0, 4).map((f) => flownLine(`rt-arr-${tr.project}-${f.number}`, clockOf(f.at), f, true)))
         .when(!(tr.arrived ?? []).length, (e) => e.child(div().px(10).h(28).flex().items_center().text_size(9.5).font_family(mono).text_color(t.dim).child("NO ARRIVALS YET")))
       : box(`rt-board-${tr.project}`)
-        .when(!!last, (e) => e.child(flownLine(`rt-lastrow-${tr.project}`, lastSlot?.at ?? clockOf(last.at), last, false)))
+        .when(!!last, (e) => e.child(flownLine(`rt-lastrow-${tr.project}`, lastSlot && !leftEarly ? lastSlot.at : clockOf(last.at), last, false)))
         .children(slots.map((d, i) => {
           const mine = !!car && d === cd, st = slotState(d, i);
           return line(`rt-slot-${tr.project}-${d.at}`, d.at, mine ? `PR-${car.number}` : "—", st, { ring: st.label.startsWith("READY"), open: mine ? car.url : url, pax: paxFor(d) });
