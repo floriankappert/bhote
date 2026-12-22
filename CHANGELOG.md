@@ -5,6 +5,10 @@ uses [semantic versioning](https://semver.org/). Each release's section is also 
 
 ## [Unreleased]
 
+### Added
+- **Left panel: each machine folds.** A click on a machine's divider (Mac, Omarchy) folds its cards away; the divider then carries one mark per agent in the colour of its state (a working one spins, a click goes to it). Kept across reloads.
+- **Agent card: which Claude account it runs on.** A small **M** (main, `~/.claude`) or **A** (alternative profile) under the state's mark, beside it on a one-line card of an idle agent.
+
 ### Fixed
 - **Flight board: a flight that left early is no longer "CUT OVERDUE".** The last flight now takes the slot it was cut for, also when it was merged before the departure time (`early_departure`); the next slot shows as next, and the row of an early flight names when it really left.
 

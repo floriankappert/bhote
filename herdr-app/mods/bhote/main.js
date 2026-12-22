@@ -674,6 +674,9 @@ const LIVE_TESTS_SH = 'ps -Ao pid=,ppid=,etime=,command= | awk -v re="(rails|rak
 // The progress of a dynamic workflow of a Claude session in a folder: "results started" from its journal (the newest one, touched within 3 minutes), else nothing.
 const WF_SH = 'p=$(printf %s "$1" | sed "s|[^A-Za-z0-9]|-|g"); j=$(ls -t "$HOME"/.claude*/projects/"$p"/*/subagents/workflows/*/journal.jsonl 2>/dev/null | head -1); '
   + '[ -n "$j" ] && [ -n "$(find "$j" -mmin -3 2>/dev/null)" ] || exit 0; printf "%s %s\\n" "$(grep -c \'"type":"result"\' "$j")" "$(grep -c \'"type":"started"\' "$j")"';
+// which Claude profile the agent of a terminal runs under: the CLAUDE_CONFIG_DIR of its claude process ("p:.claude2"; "p:" = not set, the main one)
+const PROFILE_SH = 'if [ -d /proc/self ]; then for p in $(pgrep -x claude); do e=$(tr "\\0" "\\n" </proc/$p/environ 2>/dev/null); printf "%s\\n" "$e" | grep -qx "HC_TERMINAL_ID=$1" || continue; d=$(printf "%s\\n" "$e" | sed -n "s/^CLAUDE_CONFIG_DIR=//p"); echo "p:${d##*/}"; exit 0; done; '
+  + 'else l=$(ps eww -ax -o command= | grep -E "^([^ ]*/)?claude( |$)" | grep -E " HC_TERMINAL_ID=$1( |$)" | head -1); [ -n "$l" ] || exit 0; d=$(printf "%s" "$l" | grep -oE " CLAUDE_CONFIG_DIR=[^ ]+" | head -1); d=${d#*=}; echo "p:${d##*/}"; fi';
 const COMMITS_SH = 'd="$1"; f="%h%x1f%s%x1f%ct%x1f%an"; b=$(git -C "$d" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null); '
   + '[ -n "$b" ] || for c in origin/main origin/master main master; do git -C "$d" rev-parse -q --verify "$c" >/dev/null 2>&1 && { b=$c; break; }; done; '
   + 'mb=""; [ -n "$b" ] && mb=$(git -C "$d" merge-base HEAD "$b" 2>/dev/null); h=$(git -C "$d" rev-parse HEAD 2>/dev/null); '
@@ -835,6 +838,7 @@ export default class Bhote extends View {
     this.startedAt = Date.now();  // (what is there in the first seconds is not "new")
     this.entered = {};            // by list: { seen, at } what has been seen and when something new came in (enterBegin, enterWrap)
     this.animUntil = 0;           // a card or row is coming in until then: the view looks again every 70 ms
+    this.agentProfile = {};       // by agent address: the Claude profile it runs under ("M" main, "A" alternative)
     this.agentCtx = {};           // by agent address: how full the context of its session is (percent; the statusline writes it per terminal)
     this.agentWf = {};            // by agent address: a dynamic workflow of its session that is at work: { done, total } (results of the journal / agents started)
     this.agentDirty = {};         // by agent address: how many files have uncommitted changes in the folder its program works in
@@ -1985,6 +1989,13 @@ export default class Bhote extends View {
     const BLUE = "#3b82ff";
     const edge = o.flat ? (active ? BLUE : t.chrome) : active ? BLUE : tone ? tint(tone, hx(0x70 * fade * (fade > 1 ? 1.7 : 1)), t.border) : t.border;
     const indent = 22;   // the mark (14) and its gap (8): the rows under the name start where the name starts
+    // main or alternative Claude account: a letter under the state's mark (a one-line card has it beside the mark)
+    const prof = agent ? (o.profile ?? null) : null;
+    const profBadge = () => { const pc = prof === "A" ? (t.ansi5 ?? t.accent) : (active ? t.muted : t.dim);
+      return div().id(`prof-${id}`).w(14).h(14).flex_none().flex().items_center().justify_center().rounded(4).text_size(9.5).font_semibold().text_color(pc).bg(tint(pc, "22", t.surface)).border(1).border_color(tint(pc, "55", t.border))
+        .tooltip(prof === "A" ? "Alternative Claude account" : "Main Claude account").child(prof); };
+    // the first row under the name starts with the badge (in the column of the mark), the ones after it are indented
+    const badgeRow = !prof || mini ? null : task || ident ? "task" : o.branch ? "branch" : "own";
     const body = h_flex().id(id).bg(ground).border(active ? 2 : 1).border_color(edge)
       .hover((x) => x.bg(o.flat ? t.surface : tone ? tint(tone, active ? "4a" : "2a", t.surface) : active ? tint(t.accent, "52", t.selected) : t.raised)).mx(8).mb(6).rounded(8)
       .opacity(this.agDrag && this.agMoved && this.agDrag.id === o.dragId ? 0.55 : 1)
@@ -1994,6 +2005,7 @@ export default class Bhote extends View {
       .child(v_flex().flex_1().min_w(0).gap(2).px(active ? 10 : 11).py(mini ? (active ? 5 : 6) : active ? 7 : 8)
         .child(h_flex().gap(8).items_center()
           .child(this.agentIcon(t, agent, active, tone, st.word))
+          .when(!!prof && mini, (el) => el.child(profBadge()))
           .child(div().flex_shrink(1).min_w(0).truncate().font_semibold().text_color(dim ? t.dim : t.foreground).child(o.name))   // (as wide as its text: the countdown floats right behind it, the spacer after it pushes the chips to the right)
           .when(!!agent && fa != null, (el) => el.child(h_flex().flex_none().gap(5).items_center()   // (the countdown of the green phase: how long until the card goes idle; a bar that runs down and the seconds)
             .child(div().w(34).h(4).rounded(2).flex_none().bg(tint(t.done, "33", t.border)).overflow_hidden().child(div().h(4).w(`${Math.round(100 * Math.max(0, 1 - fa / FINISH_MS))}%`).rounded(2).bg(t.done)))
@@ -2015,15 +2027,19 @@ export default class Bhote extends View {
             .child((o.monitor.length > 1 ? `monitor ${o.monitor.length}` : `monitor · ${(o.monitor[0].every ?? "").replace(/^Every /i, "").replace(" minutes", "m").replace(" minute", "m").replace(" hours", "h").replace(" hour", "h").replace(" seconds", "s").replace(" second", "s")}`).toUpperCase())))
           .when(mini && !!ident, (el) => el.child(this.nameChip(t, ident, active ? t.muted : t.dim)))
           .when(!!word, (el) => el.child(this.chip(t, badgeColor).child(word.toUpperCase()))))
-        .when(!mini && (!!task || !!ident), (el) => el.child(h_flex().gap(8).items_center().pl(indent)
+        .when(!mini && (!!task || !!ident), (el) => el.child(h_flex().gap(8).items_center().pl(badgeRow === "task" ? 0 : indent)
+          .when(badgeRow === "task", (e) => e.child(profBadge()))
           .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(active ? t.foreground : dim ? t.dim : t.muted).child(task || " "))
           .when(!!ident, (e) => e.child(this.nameChip(t, ident, active ? t.muted : t.dim)))))
-        .when(!mini && !!o.branch, (el) => el.child(div().truncate().pl(indent).text_size(11).text_color(active ? t.muted : t.dim).child(`⎇ ${o.branch}`)))
+        .when(!mini && !!o.branch, (el) => el.child(badgeRow === "branch"
+          ? h_flex().gap(8).items_center().child(profBadge()).child(div().flex_1().min_w(0).truncate().text_size(11).text_color(active ? t.muted : t.dim).child(`⎇ ${o.branch}`))
+          : div().truncate().pl(indent).text_size(11).text_color(active ? t.muted : t.dim).child(`⎇ ${o.branch}`)))
+        .when(badgeRow === "own", (el) => el.child(h_flex().child(profBadge())))
         // the deployment under way: a bar across the card, the percentage and the time left at its end
         .when(!!dep, (el) => { const fr = Math.max(0, Math.min(1, dep.frac ?? 0)); return el.child(h_flex().gap(8).items_center().pl(indent).pt(3)   // (yellow always has its bar: empty while there is no figure yet)
           .child(div().flex_1().h(4).rounded(2).bg(tint(t.working, "30", t.border)).overflow_hidden().child(div().h(4).w(`${Math.round(fr * 100)}%`).rounded(2).bg(t.working)))
           .child(div().flex_none().text_size(10.5).text_color(t.working).child(dep.frac != null ? `${Math.round(fr * 100)}%${dep.remain != null ? ` · ${left(dep.remain).replace(" left", "")}` : ""}` : "…"))); }));
-    return this.morph(id, `${mini ? "m" : "f"}|${task ? 1 : 0}${ident ? 1 : 0}|${o.branch ? 1 : 0}|${dep ? 1 : 0}`, body);
+    return this.morph(id, `${mini ? "m" : "f"}|${task ? 1 : 0}${ident ? 1 : 0}|${o.branch ? 1 : 0}|${dep ? 1 : 0}|${prof ? 1 : 0}`, body);
   }
 
   // A card that changes its form (an idle agent that starts to work, a space that gets an agent, a row that comes or goes) changes its height smoothly: the card is
@@ -3236,6 +3252,11 @@ export default class Bhote extends View {
             const c = Number.isFinite(v) && v > 0 ? Math.min(100, v) : null;
             if ((this.agentCtx[a.address] ?? null) !== c) { this.agentCtx[a.address] = c; changed = true; }
           } catch (_e) { /* no value: no bar */ }
+          try {
+            const m = /^p:(.*)$/m.exec((await this.srvExec(machine, "sh", ["-c", PROFILE_SH, "_", a.address.split("/").pop()], 8000)).stdout);
+            const pr = m ? (!m[1].trim() || m[1].trim() === ".claude" ? "M" : "A") : null;
+            if ((this.agentProfile[a.address] ?? null) !== pr) { this.agentProfile[a.address] = pr; changed = true; }
+          } catch (_e) { /* not a Claude agent: no badge */ }
           let d = this.agentDir[a.address];
           if (!d || Date.now() - d.at > 30000) { d = { dir: await this.fgCwd(a).catch(() => null), at: Date.now() }; this.agentDir[a.address] = d; }
           if (!d.dir) return;
@@ -3494,11 +3515,29 @@ export default class Bhote extends View {
     }
     for (const [machine, spaceList] of byMachine) {
       const remote = spaceList[0]?.machine ?? null;
-      rows.push(div().flex_none().pt(8).child(this.dividerCaption(t, this.machineLabel(remote), [div().id(`ns-${machine}`).w(22).h(18).flex_none().flex().items_center().justify_center().rounded(5).text_size(14).cursor_pointer().text_color(t.dim)
+      const mk = remote ?? "local";
+      let shutMap = {};
+      try { shutMap = shared("bhote.machineShut") ?? {}; } catch (_e) { shutMap = {}; }
+      const shut = shutMap[mk] === true;
+      // the state is the colour of the card: working Claude orange, error (needs you) red, recently finished green, idle grey
+      const stateOf = (a) => a.status === "working" && this.stalled?.[a.address] != null ? { word: "stalled?", color: "#fbbf24", bar: "#fbbf24" }
+        : a.status === "working" ? { word: "working", color: "#d97757", bar: "#d97757" }
+        : a.status === "blocked" ? { word: "needs you", color: t.blocked, bar: t.blocked }
+        : this.isFinished(a) ? { word: "finished", color: t.ansi2 ?? t.done, bar: t.ansi2 ?? t.done } : { word: "idle", color: t.dim, bar: t.idle };
+      // folded: the divider carries one mark per agent in the colour of its state (working spins); a click goes to the agent
+      const marks = !shut ? [] : this.orderedIds(mk, spaceList).flatMap((id) => list.filter((a) => a.space === id).map((a) => {
+        const st = stateOf(a), s = spaceList.find((q) => q.id === id);
+        return div().id(`mm-${a.address}`).w(14).h(18).flex_none().flex().items_center().justify_center().rounded(4).cursor_pointer().hover((e) => e.bg(t.hover))
+          .tooltip(`${titled(s) ?? s.name} · ${st.word}`)
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click(this.guard((_e, cx) => { cx.stop_propagation(); run("agent.focus", { terminal: a.address }); }))
+          .child(st.word === "working" ? div().w(9).flex_none().text_size(10).text_color(st.color).frames(SPIN, 90) : div().w(7).h(7).rounded(4).flex_none().bg(st.color));
+      }));
+      rows.push(this.sectionHead(t, `mach-head-${mk}`, this.machineLabel(remote), shut, this.guard((_e, cx) => { setShared("bhote.machineShut", { ...shutMap, [mk]: !shut }); cx.notify(); }), [...marks, div().id(`ns-${machine}`).w(22).h(18).flex_none().flex().items_center().justify_center().rounded(5).text_size(14).cursor_pointer().text_color(t.dim)
         .hover((e) => e.bg(t.hover).text_color(t.foreground))
         .on_mouse_down("left", (e, cx) => { this.anchor = this.anchorOf(e); cx.stop_propagation(); })
-        .on_click(this.guard(() => this.openSpaceMenu(remote, this.anchor))).child("＋")])));
-      const mk = remote ?? "local";
+        .on_click(this.guard((_e, cx) => { cx.stop_propagation(); this.openSpaceMenu(remote, this.anchor); })).child("＋")]));
+      if (shut) continue;
       const ids = this.orderedIds(mk, spaceList);   // (the order the person made by dragging; new spaces at the end)
       const dg = this.agDrag && this.agMoved && this.agDrag.mk === mk ? this.agDrag : null;
       const fromI = dg ? ids.indexOf(dg.id) : -1, overI = dg ? ids.indexOf(dg.over) : -1;
@@ -3516,12 +3555,8 @@ export default class Bhote extends View {
         // an agent is a card of its own: tasks are not mixed in, a task meets an agent when it is started on one
         for (const a of mine) {
           const idle = a.status === "idle" && !this.isFinished(a);
-          // the state is the colour of the card: working Claude orange, error (needs you) red, recently finished green, idle grey
-          const st = a.status === "working" && this.stalled?.[a.address] != null ? { word: "stalled?", color: "#fbbf24", bar: "#fbbf24" }
-            : a.status === "working" ? { word: "working", color: "#d97757", bar: "#d97757" }
-            : a.status === "blocked" ? { word: "needs you", color: t.blocked, bar: t.blocked }
-            : this.isFinished(a) ? { word: "finished", color: t.ansi2 ?? t.done, bar: t.ansi2 ?? t.done } : { word: "idle", color: t.dim, bar: t.idle };
-          rows.push(this.enterWrap(t, "agents", `a-${a.address}`, this.card(t, `a-${a.address}`, { dragId: s.id, dragMk: mk, agent: a, listen: this.listensTo(s), onListen: (cx) => this.toggleListen(cx, s), name: titled(s) ?? s.name, branch: s.branch, st, selected: a.focused, dim: idle, deploy: this.deployOf(s.branch, this.agentHead[a.address], s.name), testing: this.testOf(s.name), code: this.agentIdent(s, machine, remote, spaceList.indexOf(s) + 1, mine.indexOf(a) + 1, mine.indexOf(a)), finAge: this.finAge(a), monitor: this.monitorOf(a, machineOf(a)), dirty: this.agentDirty[a.address] ?? 0, ctx: this.agentCtx[a.address] ?? null, wf: this.agentWf[a.address] ?? null }), 84));
+          const st = stateOf(a);
+          rows.push(this.enterWrap(t, "agents", `a-${a.address}`, this.card(t, `a-${a.address}`, { dragId: s.id, dragMk: mk, agent: a, listen: this.listensTo(s), onListen: (cx) => this.toggleListen(cx, s), name: titled(s) ?? s.name, branch: s.branch, st, selected: a.focused, dim: idle, deploy: this.deployOf(s.branch, this.agentHead[a.address], s.name), testing: this.testOf(s.name), code: this.agentIdent(s, machine, remote, spaceList.indexOf(s) + 1, mine.indexOf(a) + 1, mine.indexOf(a)), finAge: this.finAge(a), monitor: this.monitorOf(a, machineOf(a)), dirty: this.agentDirty[a.address] ?? 0, ctx: this.agentCtx[a.address] ?? null, profile: this.agentProfile[a.address] ?? null, wf: this.agentWf[a.address] ?? null }), 84));
         }
       }
       if (ins === ids.length) rows.push(dropLine());   // (to the end of the section)
