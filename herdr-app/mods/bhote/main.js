@@ -299,8 +299,6 @@ const LEAVING_MIN = 10, LATE_MAX_MIN = 180, CUT_OVERDUE_MIN = 10;
 // a merged flight is watched for its landing for LAND_WATCH_SEC and shown as departing for DEPLOY_LIVE_SEC; a green pipeline without any deploy job only counts as
 // "nothing to deploy" after NO_DEPLOY_AFTER_SEC (right after the merge the deploy jobs may not have reported yet)
 const LAND_WATCH_SEC = 24 * 3600, DEPLOY_LIVE_SEC = 3 * 3600, NO_DEPLOY_AFTER_SEC = 600;
-// the slot of the last flight: a departure time that its carrier was merged at most LAST_SLOT_GRACE_MS after
-const LAST_SLOT_GRACE_MS = 10 * MINUTE_MS;
 const PAX_MAX = 8;
 // pull requests into main that are no flight (neither a carrier train/... nor a hotfix)
 const NO_FLIGHT_BRANCH = /^(sync|dependabot)\/|^train\/dev-/;
@@ -404,8 +402,17 @@ function cutCarrier(prs) {
 }
 // Where a project's plane stands: draft | ready (no check yet) | under (CI runs) | failed | green (only the merge is missing) | leaving | cut (the cut is due) | next;
 // cd is the departure of the carrier.
-function trainPhase(tr, all) {
-  const car = tr.carrier;
+// The slot the last flight flew for: a flight belongs to the slot it was cut for, so it may have left before it (early departure) as well as after it. The latest
+// slot whose cut had come when the carrier was merged. A hotfix has none.
+function flownSlot(tr, all) {
+  const last = tr.last;
+  if (!last || last.hot) return null;
+  const now = Date.now(), timeOf = (d) => (d.since < d.dm ? now - d.since * MINUTE_MS : now + d.dm * MINUTE_MS);
+  return all.filter((d) => (d.since < d.dm || d.dm <= PLANE_CUT) && timeOf(d) <= last.at * 1000 + (PLANE_CUT + 1) * MINUTE_MS)
+    .sort((a, b) => timeOf(b) - timeOf(a))[0] ?? null;
+}
+function trainPhase(tr, every) {
+  const car = tr.carrier, flown = car ? null : flownSlot(tr, every), all = every.filter((d) => d !== flown);   // (a slot that has flown is over, whatever the clock says)
   const leaving = !car && tr.riders.length > 0 ? all.filter((d) => d.since <= LEAVING_MIN).sort((a, b) => a.since - b.since)[0] : null;
   const nx = all.find((d) => d !== leaving);
   let kind = "next";
@@ -498,7 +505,6 @@ function runbookPhases(stages) {
 const TABS = ["home", "topics", "prs", "deploys", "tests", "runbooks", "servers", "env"];
 const PAGE_LABEL = { topics: "Tasks", prs: "Pull requests", tests: "Tests", runbooks: "Runbooks", servers: "Servers", env: "Secrets", deploys: "Deploys (deprecated)" };
 const PAGE_ORDER = ["topics", "prs", "tests", "runbooks", "servers", "env", "deploys"];
-const DASH_GUTTER = 28;   // (the left edge of a dashboard tile that hangs on a rail: room for the rails that tie the tiles of one object together; the others stay at 10)
 
 // The object a dashboard row is about, to connect the tiles that hold the same one: a project and the number of its pull request ("IMS|1817"), or null.
 function objOf(project, text) {
@@ -903,6 +909,8 @@ export default class Bhote extends View {
     this.srvAt = 0;
     this.srvHover = null;
     if (this.side === "right") cx.timer.every(3000, (cx) => { if (!hidden()) this.tickServers(cx); });
+    try { this.srvCmdSeen = shared("bhote.srvCmd")?.at ?? 0; } catch (_e) { this.srvCmdSeen = 0; }   // (what a menu of the Servers tile asked for: only what comes from now on)
+    if (this.side === "right") cx.timer.every(200, (cx) => this.takeSrvCmd(cx));
     // the version in the branding of the foot row: the last one seen at once, then what `bhote --version` says now
     try { this.version = localStorage.getItem("version") ?? ""; } catch (_e) { this.version = ""; }
     if (this.side === "right") cx.spawn(async (cx) => {
@@ -1609,11 +1617,12 @@ export default class Bhote extends View {
 
   // CircleCI lists a pipeline as one run per workflow (build-backend, build-frontend, build-portal, test-frontend ...), which are many cards for one push. The runs of
   // one pipeline become one card: its jobs as chips, one bar over all their jobs, the branch and the pull request it belongs to (CircleCI does not say the branch of
-  // these pipelines, the open pull requests do: their checks link to the pipeline).
+  // these pipelines, the open pull requests do: their checks link to the pipeline, or to one of its workflows).
   stackRuns(rows) {
+    const wid = (url) => /\/workflows?\/([0-9a-f]{8}-[0-9a-f-]{27})(?:[/?]|$)/.exec(url ?? "")?.[1] ?? null;
     const pipe = (url) => { const m = /\/pipelines\/gh\/([^/]+)\/([^/]+)\/(\d+)(?:\/|$)/.exec(url ?? ""); return m ? { key: `${m[1]}/${m[2]}#${m[3]}`, n: m[3], repo: m[2] } : null; };
     const pr = new Map();
-    for (const p of this.prs) for (const c of p.checks ?? []) { const k = pipe(c.url)?.key; if (k && !pr.has(k)) pr.set(k, { branch: p.branch, title: `#${p.number} ${p.title}` }); }
+    for (const p of this.prs) for (const c of p.checks ?? []) for (const k of [pipe(c.url)?.key, wid(c.url)]) if (k && !pr.has(k)) pr.set(k, { branch: p.branch, title: `#${p.number} ${p.title}` });
     const groups = new Map(), out = [];
     for (const x of rows) {
       const pp = x.url && x.state !== undefined ? pipe(x.url) : null;
@@ -1622,13 +1631,13 @@ export default class Bhote extends View {
       g.rows.push(x); groups.set(pp.key, g);
     }
     for (const { pp, rows: rs } of groups.values()) {
-      const info = pr.get(pp.key);
+      const info = pr.get(pp.key) ?? rs.map((r) => pr.get(wid(r.url))).find(Boolean);   // (info: these runs are checks of that pull request)
       const branch = rs.find((r) => r.branch)?.branch || info?.branch || "";
-      if (rs.length === 1 && !(!rs[0].branch && info)) { out.push(rs[0]); continue; }   // (a lone workflow stays as it is, unless the pull request tells what it belongs to)
+      if (rs.length === 1 && !(!rs[0].branch && info)) { out.push(info ? { ...rs[0], prTitle: info.title, ofChecks: true } : rs[0]); continue; }   // (a lone workflow stays as it is, unless the pull request tells what it belongs to)
       const live = rs.some((r) => r.state === "running" || r.state === "queued");
       const state = live ? "running" : rs.some((r) => r.state === "failed") ? "failed" : rs.every((r) => r.state === "canceled") ? "canceled" : "ok";
       const done = rs.reduce((a, r) => a + (r.done || 0), 0), total = rs.reduce((a, r) => a + (r.total || 0), 0);
-      out.push({ time: Math.min(...rs.map((r) => r.time)), project: rs[0].project, label: `${pp.repo} pipeline #${pp.n}`, state, done, total, branch, prTitle: info?.title ?? "", title: "",
+      out.push({ time: Math.min(...rs.map((r) => r.time)), project: rs[0].project, label: `${pp.repo} pipeline #${pp.n}`, state, done, total, branch, prTitle: info?.title ?? "", ofChecks: !!info, title: "",
         url: rs[0].url.replace(/\/workflows\/.*$/, ""), stacked: true, jobs: rs.map((r) => ({ label: r.label, state: r.state })) });
     }
     return out;
@@ -1827,6 +1836,7 @@ export default class Bhote extends View {
     if (it.type === "tab") { try { setShared("bhote.tab", it.id); } catch (_e) { /* not remembered */ } }
     else if (it.type === "srcfilter") { try { setShared("bhote.srcFilter", it.value); } catch (_e) { /* not remembered */ } }
     else if (it.type === "url") exec("open", [it.url]).catch(() => {});
+    else if (it.type === "srvcmd") { try { setShared("bhote.srvCmd", { ...it.cmd, at: Date.now() }); } catch (_e) { /* nothing happens */ } }   // (the panel with the servers carries it out: takeSrvCmd)
     else if (it.type === "status") { this.markPending([it.id], { status: it.status }); exec("bhote", [it.status, it.id], { timeout: 30000 }).catch(() => {}); }
     else if (it.type === "create") exec("bhote", ["add", it.title, "-d", it.desc, "-s", "next"], { timeout: 30000 }).catch(() => {});
     else if (it.type === "focus") run("agent.focus", { terminal: it.terminal });
@@ -2309,7 +2319,8 @@ export default class Bhote extends View {
     return [v_flex().flex_none().pt(4).pb(12)
       .child(this.sectionHead(t, "usage-head", "Claude usage", shut, this.guard((_e, cx) => { setShared("bhote.usageShut", !shut); cx.notify(); }), shut ? list.map(mini) : []))
       .children((shut ? [] : list).map((a) => h_flex().id(`usage-${a.profile}`).px(15).py(3).gap(8).items_center()
-        .child(div().w(72).flex_none().truncate().text_size(12).text_color(t.foreground).child(name(a)))
+        .child(v_flex().w(72).flex_none().child(div().truncate().text_size(12).text_color(t.foreground).child(name(a)))
+          .when(!!a.via, (e) => e.child(div().truncate().text_size(9).text_color(t.dim).child(`via ${a.via.split("-")[0]}`))))   // (the figures come from another machine's login of the same account)
         .child(a.error ? div().text_size(10.5).text_color(a.error.startsWith("Rate limited") ? t.dim : t.blocked).child(a.error) : h_flex().flex_1().min_w(0).gap(6).child(cell(a.five_hour, false)).child(cell(a.seven_day, true)))))];
   }
 
@@ -4324,11 +4335,11 @@ export default class Bhote extends View {
     const mono = settings()?.font_family ?? "Menlo", YEL = "#f5c518", AMB = "#fbbf24", PUR = t.ansi5 ?? "#a78bfa", BLU = t.ansi4 ?? "#60a5fa", GRN = t.ansi2 ?? t.done, FADED = 0.85;
     const hmin = (m) => { m = Math.max(0, Math.round(m)); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}m`; };
     const shortAgo = (sec) => { const m = Math.max(0, Math.floor((Date.now() / 1000 - sec) / 60)); return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
-    // check-in goes to one flight only: the first whose boarding has not closed (a pull request merged now flies with it); the ones after it are not open yet
-    const openSlot = all.filter((d) => !(d.since < d.dm) && d !== cd && d !== leaving).sort((a, b) => a.dm - b.dm)[0];
-    // the slot the last flight left from (a hotfix has none); it is the last flight's row and never shows a second time among the departures, not even while
+    // the slot the last flight flew for (it may have left early); it is the last flight's row and never shows a second time among the departures, not even while
     // its carrier is still listed as open right after the merge
-    const lastSlot = last && !last.hot ? all.filter((d) => d.since < d.dm && Date.now() - d.since * MINUTE_MS <= last.at * 1000 + LAST_SLOT_GRACE_MS).sort((a, b) => a.since - b.since)[0] : null;
+    const lastSlot = flownSlot(tr, all);
+    // check-in goes to one flight only: the first whose boarding has not closed (a pull request merged now flies with it); the ones after it are not open yet
+    const openSlot = all.filter((d) => !(d.since < d.dm) && d !== cd && d !== leaving && d !== lastSlot).sort((a, b) => a.dm - b.dm)[0];
     // the cut for the open flight ran and found nothing (the run record says cut_empty for exactly this departure): the flight is empty, no overdue cut; what merged after the gate flies with the next one
     const cutIso = Date.parse(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z/.exec(planeRun?.last_result_text ?? "")?.[0] ?? "");
     const cutEmpty = (d) => !car && planeRun?.last_result === "cut_empty" && Number.isFinite(cutIso) && Math.abs(cutIso - Date.now()) < 12 * 60 * MINUTE_MS && clockOf(cutIso / 1000) === d.at;   // (also while it is "departing": nothing is on it)
@@ -4994,20 +5005,64 @@ export default class Bhote extends View {
         .child(div().text_size(11).text_color(t.dim).child("A task in review has the short version."))));
   }
 
-  // A service as a chip (the overview) or the same with more room (the Servers tab).
+  // One server of the tile at the foot, a system or a service, as a pill of one height (24). A stopped one is quiet (a play mark and its name) and a click
+  // starts it. Any other state (running, partial, starting, stopping, failed) tints the pill in the colour of the state, with a dot (a spinner while it starts
+  // or stops) and a chevron: a click opens one menu with everything (what there is to open, then restart, stop or start). The menu opens over the pill, since
+  // the tile sits at the foot of the window. o: { id, label, st, color, tip, onGo, items }.
+  srvPill(t, o) {
+    const busy = o.st === "starting" || o.st === "stopping";
+    const lit = o.st !== "stopped";
+    const box = () => div().w(14).h(22).flex_none().flex().items_center().justify_center();
+    const lead = busy ? box().text_color(o.color).text_size(10).frames(SPIN, 90)
+      : lit ? box().child(div().w(7).h(7).rounded(4).bg(o.color))
+        : box().text_color(t.dim).child(svg("mods/bhote/play.svg").size(11));
+    return h_flex().id(o.id).flex_none().h(24).gap(0).items_center().pl(2).pr(lit ? 2 : 6).rounded(6).border(1).cursor_pointer().tooltip(o.tip)
+      .bg(lit ? tint(o.color, "1c", t.surface) : t.surface).border_color(lit ? tint(o.color, "55", t.border) : t.surface)
+      .hover((e) => (lit ? e.border_color(tint(o.color, "99", t.border)) : e.bg(t.hover).text_color(t.foreground)))
+      .on_mouse_down("left", (e, cx) => { this.anchor = this.anchorOf(e); cx.stop_propagation(); })
+      .on_click(this.guard((_e, cx) => (lit ? this.openMenu(o.items(), this.anchor, { placement: "above-right" }) : o.onGo(cx))))
+      .child(lead)
+      .child(div().flex_none().pl(1).pr(lit ? 1 : 0).text_size(12).text_color(lit ? t.foreground : t.muted).when(lit, (el) => el.font_semibold()).child(o.label))
+      .when(lit, (el) => el.child(box().text_color(t.muted).child(svg("mods/bhote/chevron-down.svg").size(11))));
+  }
+
+  // A service as a pill of the tile. Its menu: open it and its log (on this computer), then restart and stop, or start after a start that failed.
   svcChip(t, x) {
     const st = this.svcStatus(x);
-    const color = this.svcColor(t, st);
-    const busy = st === "starting" || st === "stopping";
-    const up = st === "running" || st === "stopping";
-    const id = `svc-${x.id}`;
-    return h_flex().id(id).gap(0).items_center().pl(8).pr(3).py(3).rounded(8).bg(t.chrome).border(1).border_color(up && !busy ? tint(color, "55", t.border) : t.border)
-      .child(busy ? div().w(9).flex_none().text_color(color).text_size(10).frames(SPIN, 90) : div().w(8).h(8).rounded(4).flex_none().bg(color))
-      .child(div().id(`${id}-label`).pl(2).pr(6).text_size(12).font_semibold().text_color(up ? t.foreground : t.muted).child(x.name)
-        .when(st === "running" && !x.machine, (el) => el.cursor_pointer().hover((e) => e.text_color(t.accent)).on_click(this.guard(() => this.svcOpen(x)))))
-      .child(this.ibtn(t, `${id}-go`, up ? "restart" : "play", (cx) => this.svcDo(cx, x, up ? "restart" : "start"), { dim: busy, color: up ? t.muted : (t.ansi2 ?? t.done) }))
-      .when(up, (el) => el.child(this.ibtn(t, `${id}-stop`, "stop", (cx) => this.svcDo(cx, x, "stop"), { dim: busy, hover: t.blocked })))
-      .when(st === "running" && !x.machine, (el) => el.child(this.ibtn(t, `${id}-launch`, "launch", () => this.svcOpen(x), { color: t.accent })));
+    const busy = st === "starting" || st === "stopping", up = st === "running" || st === "stopping", local = !x.machine;
+    const cmd = (what, label, more = {}) => ({ type: "srvcmd", cmd: { kind: "svc", id: x.id, what }, label, ...more });
+    const url = x.url || `http://localhost:${x.port}`;
+    const items = () => [
+      { type: "head", label: `${x.name} · ${st}${x.port ? ` · :${x.port}` : ""}` },
+      ...(st === "running" && local ? [{ type: "url", url, label: `Open  ·  ${url.replace(/^https?:\/\//, "")}` }] : []),
+      ...(local ? [cmd("log", "Show the log")] : []),
+      ...(st === "failed" ? [cmd("dismiss", "Dismiss the error")] : []),
+      { type: "head", label: "Control" },
+      ...(up ? [cmd("restart", "Restart", { dim: busy }), cmd("stop", "Stop", { dim: busy, danger: true })] : [cmd("start", "Start", { dim: busy })]),
+    ];
+    return this.srvPill(t, { id: `svc-${x.id}`, label: x.name, st, color: this.svcColor(t, st), items,
+      tip: st === "stopped" ? `Start ${x.name}${x.port ? ` (port ${x.port})` : ""}` : `${x.name}: ${st}${st === "failed" && this.svcFail[x.id] ? ` · ${this.svcFail[x.id].reason}` : ""}`,
+      onGo: (cx) => this.svcDo(cx, x, "start") });
+  }
+
+  // What the menu of a pill asked for. The menu is a popup of its own (another copy of the mod, without the state of the servers), so its item only leaves the
+  // order in the shared state, and the panel that draws the tile carries it out: with the pending state, the spinner and the next poll, as a button of its own would.
+  takeSrvCmd(cx) {
+    let c = null;
+    try { c = shared("bhote.srvCmd"); } catch (_e) { return; }
+    if (!c?.at || c.at <= this.srvCmdSeen) return;
+    this.srvCmdSeen = c.at;
+    try { setShared("bhote.srvCmd", null); } catch (_e) { /* it is not taken twice: srvCmdSeen */ }
+    if (Date.now() - c.at > 15000) return;   // (an order nobody took in time is not carried out later)
+    if (c.kind === "slot" && ["start", "restart", "stop"].includes(c.what)) this.srvDo(cx, c.name ?? null, c.what, c.slot);
+    else if (c.kind === "tunnel" && ["tunnelOpen", "tunnelClose"].includes(c.what)) this.srvDo(cx, null, c.what);
+    else if (c.kind === "svc") {
+      const x = this.svcList.find((q) => q.id === c.id);
+      if (!x) return;
+      if (c.what === "log") this.svcLog(x);
+      else if (c.what === "dismiss") this.svcDismiss(cx, x);
+      else if (["start", "restart", "stop"].includes(c.what)) this.svcDo(cx, x, c.what);
+    }
   }
 
   // The state of a system: running (server, client and portal online), partial, stopped; starting or stopping while an action is under way.
@@ -5104,6 +5159,7 @@ export default class Bhote extends View {
       .when(!o.dim && !o.hidden, (el) => el.cursor_pointer().hover((e) => e.bg(t.hover).text_color(o.hover ?? t.foreground))
         .on_mouse_down("left", (e, cx) => { this.anchor = this.anchorOf(e); cx.stop_propagation(); })
         .on_click(this.guard((_e, cx) => onClick(cx))))
+      .when(!!o.tip, (el) => el.tooltip(o.tip))
       .child(o.spin ? div().text_size(12).text_color(t.working).frames(SPIN, 90) : svg(`mods/bhote/${icon}.svg`).size(o.size ?? 13));
   }
 
@@ -5112,25 +5168,29 @@ export default class Bhote extends View {
     return st === "running" ? (t.ansi2 ?? t.done) : st === "partial" ? t.ansi3 : st === "starting" || st === "stopping" ? t.working : t.dim;
   }
 
-  // The controls of one system: its state, restart or start, stop, launch.
+  // A system as a pill of the tile. Its menu: its client, portal, API and mail (those that run; another machine's through the tunnel, and where the tunnel is
+  // closed the item that opens it), then restart and stop.
   slotChip(t, name, sys) {
     const key = this.srvKey(name);
     const st = this.slotState(key, sys);
-    const color = this.slotColor(t, st);
-    const busy = st === "starting" || st === "stopping";
-    const up = st === "running" || st === "partial" || st === "stopping";
-    const id = `srv-${key}-${sys.slot}`;
-    const hovered = this.srvHover === id;
-    return h_flex().id(id).gap(0).items_center().pl(8).pr(3).py(3).rounded(8).bg(t.chrome)
-      .on_hover((h, cx) => { if (h) this.srvHover = id; else if (this.srvHover === id) this.srvHover = null; cx.notify(); }).border(1).border_color(up && !busy ? tint(color, "55", t.border) : t.border)
-      .child(busy ? div().w(9).flex_none().text_color(color).text_size(10).frames(SPIN, 90) : div().w(8).h(8).rounded(4).flex_none().bg(color))
-      .child(div().id(`${id}-label`).pl(2).pr(6).text_size(12).font_semibold().text_color(up ? t.foreground : t.muted).child(sys.slot)
-        .when(this.canLaunch(name, sys), (el) => el.cursor_pointer().hover((e) => e.text_color(t.accent))
-          .on_mouse_down("left", (e, cx) => { this.anchor = this.anchorOf(e); cx.stop_propagation(); })
-          .on_click(this.guard(() => this.openLaunch(name, sys)))))
-      .child(this.ibtn(t, `${id}-go`, up ? "restart" : "play", (cx) => this.srvDo(cx, name, up ? "restart" : "start", sys.slot), { dim: busy, color: up ? t.muted : (t.ansi2 ?? t.done) }))
-      .when(up, (el) => el.child(this.ibtn(t, `${id}-stop`, "stop", (cx) => this.srvDo(cx, name, "stop", sys.slot), { dim: busy, hover: t.blocked })))
-      .when(this.canLaunch(name, sys), (el) => el.child(this.ibtn(t, `${id}-launch`, "launch", () => this.openLaunch(name, sys), { color: t.accent })));
+    const busy = st === "starting" || st === "stopping", up = st === "running" || st === "partial" || st === "stopping";
+    const apps = sys.apps.map((a) => `${a.role} ${a.status}`).join(", ");
+    const cmd = (what, label, more = {}) => ({ type: "srvcmd", cmd: { kind: "slot", name: name ?? null, slot: sys.slot, what }, label, ...more });
+    const items = () => {
+      const launch = this.launchItems(name, sys), tun = this.tunnelTo(name);
+      const open = !launch.length ? [] : this.canLaunch(name, sys) ? launch
+        : tun ? [{ type: "srvcmd", cmd: { kind: "tunnel", what: "tunnelOpen" }, label: `Open the tunnel to ${this.machineLabel(name)}`, dim: this.tunBusy(tun) }]
+          : [{ type: "none", dim: true, label: "No tunnel to this machine" }];
+      return [
+        { type: "head", label: `${this.machineLabel(name)} · ${sys.slot} · ${st}` },
+        ...open,
+        { type: "head", label: "Control" },
+        ...(up ? [cmd("restart", st === "partial" ? "Restart (start what is down)" : "Restart", { dim: busy }), cmd("stop", "Stop", { dim: busy, danger: true })] : [cmd("start", "Start", { dim: busy })]),
+      ];
+    };
+    return this.srvPill(t, { id: `srv-${key}-${sys.slot}`, label: sys.slot, st, color: this.slotColor(t, st), items,
+      tip: st === "stopped" ? `Start ${sys.slot}` : `${sys.slot}: ${st}${apps ? ` · ${apps}` : ""}`,
+      onGo: (cx) => this.srvDo(cx, name, "start", sys.slot) });
   }
 
   // RAM and CPU of a machine as two small bars with their figures.
@@ -5155,7 +5215,7 @@ export default class Bhote extends View {
     let shut = false;
     try { shut = shared("bhote.srvShut") !== false; } catch (_e) { shut = true; }
     const toggle = (_e, cx) => { setShared("bhote.srvShut", !shut); cx.notify(); };
-    const tunBtn = !tun ? [] : [tunPending ? div().text_size(12).text_color(t.working).frames(SPIN, 90) : this.ibtn(t, "srv-tunnel", tun.open ? "plug" : "unplug", (cx) => this.srvDo(cx, null, tun.open ? "tunnelClose" : "tunnelOpen"), { color: tun.open ? (t.ansi2 ?? t.done) : t.dim, hover: tun.open ? t.blocked : t.foreground })];
+    const tunBtn = !tun ? [] : [tunPending ? div().w(20).h(22).flex_none().flex().items_center().justify_center().text_size(12).text_color(t.working).frames(SPIN, 90) : this.ibtn(t, "srv-tunnel", tun.open ? "plug" : "unplug", (cx) => this.srvDo(cx, null, tun.open ? "tunnelClose" : "tunnelOpen"), { color: tun.open ? (t.ansi2 ?? t.done) : t.dim, hover: tun.open ? t.blocked : t.foreground, tip: tun.open ? `Tunnel to ${tun.host} is open · click closes it` : `Open the tunnel to ${tun.host}` })];
     const head = this.sectionHead(t, "srv-head", "Servers", shut, this.guard(toggle), tunBtn);
     if (shut) {
       // one line under the caption: a dot per system (green: runs, amber: partly, grey: stopped), per machine
@@ -5169,12 +5229,14 @@ export default class Bhote extends View {
       return v_flex().id("tile-servers").flex_none().pb(8).bg(t.chrome).child(head)
         .child(v_flex().flex_none().children(machines.map((g) => dots(g))));
     }
-    return v_flex().id("tile-servers").flex_none().gap(8).pb(10).bg(t.chrome).child(head)
-      .children(machines.map(({ m, d, svcs }) => v_flex().gap(6).px(12)
-        .child(h_flex().gap(8).items_center()
-          .child(div().flex_none().font_semibold().text_size(12.5).text_color(t.foreground).child(m.label))
+    // per machine two lines: its name with the load at the right edge, and its systems and services as pills in one row (they wrap where the panel is narrow)
+    return v_flex().id("tile-servers").flex_none().gap(8).pb(8).bg(t.chrome).child(head)
+      .children(machines.map(({ m, d, svcs }) => v_flex().gap(3).px(12)
+        .child(h_flex().gap(8).items_center().overflow_hidden()
+          .child(div().flex_none().font_semibold().text_size(12).text_color(t.foreground).child(m.label))
+          .child(div().flex_1().min_w(0))
           .when(!!d?.machine, (el) => el.child(this.machineMeter(t, d.machine))))
-        .child(h_flex().gap(6).flex_wrap().children([...(d?.systems ?? []).map((sys) => this.slotChip(t, m.name, sys)), ...svcs.map((x) => this.svcChip(t, x))]))))
+        .child(h_flex().gap(3).flex_wrap().children([...(d?.systems ?? []).map((sys) => this.slotChip(t, m.name, sys)), ...svcs.map((x) => this.svcChip(t, x))]))))
       .when(!machines.length, (el) => el.child(div().px(12).text_size(12).text_color(t.dim).child("Looking for the servers...")));
   }
 
@@ -5500,11 +5562,10 @@ export default class Bhote extends View {
         .when(!!v, (e) => e.child(div().text_size(11).text_color(t.dim).child(v))));
   }
 
-  // --- the dashboard: the tiles are small while nothing happens and grow with what happens ---------------------------------------------------
-  // Per tile the items that matter: failed (the tile is red until it is green again), running (with its progress) and waiting (for the user: a pull request that is
-  // ready to merge or asks the user for a review, a deployment that waits for an approval, a runbook stage that does). Nothing of these: a small chip; the
-  // chips share a row (two to a row). A tile that was running stays open for 20 s after the last run, so that it does not flicker.
-  // The rows of deployments and runbooks can be dismissed (the x on hover): by their key, kept for 14 days (a new run has a new key).
+  // --- the dashboard: what is in motion and what broke, one card per change ---------------------------------------------------------------
+  // dashSpecs collects per kind (pull requests, deployments, tests, runbooks) the rows that matter: failed, running, waiting (for the user: a pull request that is
+  // ready to merge or asks for a review, a deployment that waits for an approval) and done (the last four hours). dashFlows ties the rows of one change together.
+  // A row can be dismissed (the x on hover): by its key, kept for 14 days (a new run, or another state of the pull request, has a new key).
   dashDismissed() {
     try {
       const v = shared("bhote.dashDismissed") ?? {};
@@ -5526,15 +5587,19 @@ export default class Bhote extends View {
     // pull requests: of the user (failed, running, approved: ready to merge, changes requested) and those that ask the user for a review
     const prs = this.prs.filter((p) => p.kind === "pr" && !p.merged);
     const pi = [];
+    // (what the card of a flow needs besides: the page of the pull request, its branch, every check as a segment with its name and its page, since when the checks run)
+    const clean = (c) => String(c.name ?? "").replace(/^ci\/circleci:\s*/, "");
+    const prMore = (p) => ({ url: p.url ?? "", project: p.project, branch: p.branch ?? "", segs: p.checks.map((c) => c.state), segFracs: this.checkEstimate(p.checks).parts, segNames: p.checks.map((c) => clean(c).replace(/\/.*$/, "")),
+      segFull: p.checks.map(clean), segUrls: p.checks.map((c) => c.url ?? ""), since: Math.min(...p.checks.filter((c) => c.state === "running" && c.started).map((c) => c.started)) });
     for (const p of prs) {
       const text = `${p.number ? `#${p.number} ` : ""}${p.title}`;
       const key = (what) => `p|${p.project}|${p.number}|${what}`;   // (another state of the same pull request is a new row)
-      if (failing(p)) pi.push({ kind: "failed", text, right: `${failing(p)} failed${(() => { const at = Math.max(0, ...p.checks.filter((c) => c.state === "failed").map((c) => c.ended || c.started || 0)) || p.updated; return at ? ` · ${stamp(at)}` : ""; })()}`, key: key("failed"), obj: objOf(p.project, text) });
-      else if (running(p)) { const e = this.checkEstimate(p.checks); pi.push({ kind: "running", text, frac: e.frac, remain: e.remain, segs: p.checks.map((c) => c.state), segFracs: e.parts, segNames: p.checks.map((c) => String(c.name ?? "").replace(/^ci\/circleci:\s*/, "").replace(/\/.*$/, "")), key: key("running"), obj: objOf(p.project, text) }); }
-      else if (!p.draft && p.review === "APPROVED") pi.push({ kind: "waiting", text, right: "ready to merge", key: key("ready"), obj: objOf(p.project, text) });
-      else if (p.review === "CHANGES_REQUESTED") pi.push({ kind: "waiting", text, right: "changes requested", key: key("changes"), obj: objOf(p.project, text) });
+      if (failing(p)) pi.push({ ...prMore(p), when: stamp(Math.max(0, ...p.checks.filter((c) => c.state === "failed").map((c) => c.ended || c.started || 0)) || p.updated), kind: "failed", text, right: `${failing(p)} failed${(() => { const at = Math.max(0, ...p.checks.filter((c) => c.state === "failed").map((c) => c.ended || c.started || 0)) || p.updated; return at ? ` · ${stamp(at)}` : ""; })()}`, key: key("failed"), obj: objOf(p.project, text) });
+      else if (running(p)) { const e = this.checkEstimate(p.checks); pi.push({ ...prMore(p), kind: "running", text, frac: e.frac, remain: e.remain, segs: p.checks.map((c) => c.state), segFracs: e.parts, segNames: p.checks.map((c) => String(c.name ?? "").replace(/^ci\/circleci:\s*/, "").replace(/\/.*$/, "")), key: key("running"), obj: objOf(p.project, text) }); }
+      else if (!p.draft && p.review === "APPROVED") pi.push({ ...prMore(p), kind: "waiting", text, right: "ready to merge", key: key("ready"), obj: objOf(p.project, text) });
+      else if (p.review === "CHANGES_REQUESTED") pi.push({ ...prMore(p), kind: "waiting", text, right: "changes requested", key: key("changes"), obj: objOf(p.project, text) });
     }
-    for (const q of this.reviewReqs ?? []) pi.push({ kind: "waiting", text: `#${q.number} ${q.title}`, right: `review for you${q.author ? ` · ${q.author}` : ""}`, key: `p|${q.project}|${q.number}|review` });
+    for (const q of this.reviewReqs ?? []) pi.push({ kind: "waiting", text: `#${q.number} ${q.title}`, right: `review for you${q.author ? ` · ${q.author}` : ""}`, url: q.url ?? "", project: q.project, key: `p|${q.project}|${q.number}|review` });
     specs.push({ id: "prs", title: "Pull requests", items: pi.filter((i) => !(i.key in gone)), fig: this.prAt ? String(prs.length) : "…", sub: prs.length ? "open" : "none open" });
     // deployments: the newest run of each project and environment
     const newest = new Map();
@@ -5549,9 +5614,10 @@ export default class Bhote extends View {
       const key = `d|${deployKey(x)}`;
       const obj = objOf(this.projectOf(x.project), what);
       const out = /develop guard/i.test(what) ? gi : di;
-      if (x.state === "failed") out.push({ kind: "failed", text, right: "failed", key, obj });
-      else if (x.state === "running" || x.state === "queued") { const e = this.runEstimate(x, "d"); out.push({ kind: "running", text, frac: e.frac, remain: e.remain, key, obj, run: x, title: what, meta: [x.project, x.label, clock(x.time)].filter(Boolean).join(" · ") }); }
-      else if (x.state === "approval") out.push({ kind: "waiting", text, right: "approval", key, obj });
+      const more = { url: x.url ?? "", project: x.project, branch: x.branch ?? "", label: x.label, title: what, since: x.time };
+      if (x.state === "failed") out.push({ ...more, when: stamp(x.time), kind: "failed", text, right: "failed", key, obj });
+      else if (x.state === "running" || x.state === "queued") { const e = this.runEstimate(x, "d"); out.push({ ...more, kind: "running", text, frac: e.frac, remain: e.remain, key, obj, run: x, title: what, meta: [x.project, x.label, clock(x.time)].filter(Boolean).join(" · ") }); }
+      else if (x.state === "approval") out.push({ ...more, kind: "waiting", text, right: "approval", key, obj });
     }
     // what went live in the last four hours (every run, not only the newest of an environment) stays in view
     const since = Date.now() / 1000 - DASH_RECENT_S;
@@ -5568,22 +5634,23 @@ export default class Bhote extends View {
     // tests
     const { shown } = this.testsShown();
     const ti = [];
+    const where = (x) => (/^https:\/\/(app\.)?(circleci|github)\.com\//.test(x.url ?? "") ? "" : this.machineLabel(x.machine ?? null));   // (a CI run does not run on the machine that fetched it)
     const runs = new Map();   // the runs of one project and suite that go on at once (on one machine) are one row, with how many
     for (const x of shown) {
       const text = `${x.project} · ${x.label}`;
-      const num = /#(\d+)\b/.exec(String(x.label ?? ""))?.[1] ?? /^#(\d+)\b/.exec(String(x.prTitle ?? ""))?.[1] ?? ((x.branch || (spaces().find((q) => norm(q.name) === norm(x.project))?.branch ?? "")) ? this.prs.find((q) => q.kind === "pr" && q.branch === (x.branch || spaces().find((w) => norm(w.name) === norm(x.project))?.branch) && q.number > 0 && this.projectOf(q.project) === this.projectOf(x.project))?.number : null), obj = num ? objOf(this.projectOf(x.project), `#${num}`) : null;   // (a run of a pull request hangs on the same object as its card)
-      if (x.state === "failed") ti.push({ kind: "failed", text, right: stamp(x.time), obj });
+      const num = /\bPR #(\d+)\b/.exec(String(x.label ?? ""))?.[1] ?? /^#(\d+)\b/.exec(String(x.prTitle ?? ""))?.[1] ?? ((x.branch || (spaces().find((q) => norm(q.name) === norm(x.project))?.branch ?? "")) ? this.prs.find((q) => q.kind === "pr" && q.branch === (x.branch || spaces().find((w) => norm(w.name) === norm(x.project))?.branch) && q.number > 0 && this.projectOf(q.project) === this.projectOf(x.project))?.number : null), obj = num ? objOf(this.projectOf(x.project), `#${num}`) : null;   // (a run of a pull request hangs on the same object as its card)
+      if (x.state === "failed") ti.push({ machine: where(x), key: `t|${x.project}|${x.label}|${x.time}`, kind: "failed", text, right: stamp(x.time), when: stamp(x.time), obj, url: x.url ?? "", project: x.project, branch: x.branch ?? "", label: x.label, title: x.label });
       else if (x.state === "running" || x.state === "queued") {
         const k = `${x.machine ?? ""}|${text}`;
         const e = this.runEstimate(x, "t");
         const g = runs.get(k);
         if (g) { g.n += 1; if (e.frac != null) g.fracs.push(e.frac); if (e.remain != null) g.remain = Math.max(g.remain ?? 0, e.remain); }
-        else { const it = { kind: "running", text, fracs: e.frac != null ? [e.frac] : [], remain: e.remain, n: 1, obj, run: x, title: x.label, meta: [x.project, x.branch ? `⎇ ${x.branch}` : "", clock(x.time)].filter(Boolean).join(" · ") }; runs.set(k, it); ti.push(it); }
+        else { const it = { machine: where(x), url: x.url ?? "", project: x.project, branch: x.branch ?? "", label: x.label, since: x.time, kind: "running", text, fracs: e.frac != null ? [e.frac] : [], remain: e.remain, n: 1, obj, run: x, title: x.label, meta: [x.project, x.branch ? `⎇ ${x.branch}` : "", clock(x.time)].filter(Boolean).join(" · ") }; runs.set(k, it); ti.push(it); }
       }
     }
     for (const it of runs.values()) { it.frac = it.fracs.length ? it.fracs.reduce((a, b) => a + b, 0) / it.fracs.length : null; if (it.n > 1) { it.text = `${it.text} ×${it.n}`; it.title = `${it.title} ×${it.n}`; } }
     ti.push(...gi.filter((i) => !(i.key in gone)));
-    specs.push({ id: "tests", title: "Tests", items: ti, fig: `${shown.filter((x) => x.state === "ok").length} passed`, sub: "" });
+    specs.push({ id: "tests", title: "Tests", items: ti.filter((i) => !(i.key in gone)), fig: `${shown.filter((x) => x.state === "ok").length} passed`, sub: "" });
     // runbooks: a project's stages as circles (the section above still shows them all)
     const rb = this.runbookItems();
     const ri = [];
@@ -5591,8 +5658,8 @@ export default class Bhote extends View {
     for (const x of rb) {
       const st = x.stages.map((y) => y.state);
       const kind = st.includes("failed") ? "failed" : st.includes("running") ? "running" : st.includes("approval") ? "waiting" : null;
-      if (kind) { ri.push({ kind, text: x.project, dots: x.stages, right: x.ref, when: x.at ? stamp(x.at) : "", key: `r|${x.project}|${x.ref}|${x.at}`, obj: objOf(x.project, x.ref) }); seen.add(x.project); }
-      else if ((x.rank === 0 || x.rank === 5) && x.at >= since) { seen.add(x.project); ri.push({ kind: "done", text: x.project, dots: x.stages, right: x.ref, when: stamp(x.at), key: `r|${x.project}|${x.ref}|${x.at}`, obj: objOf(x.project, x.ref) }); }   // (a deployment or a merge of the last four hours)
+      if (kind) { ri.push({ kind, text: x.project, dots: x.stages, right: x.ref, when: x.at ? stamp(x.at) : "", key: `r|${x.project}|${x.ref}|${x.at}`, obj: objOf(x.project, x.ref), project: x.project }); seen.add(x.project); }
+      else if ((x.rank === 0 || x.rank === 5) && x.at >= since) { seen.add(x.project); ri.push({ kind: "done", text: x.project, dots: x.stages, right: x.ref, when: stamp(x.at), key: `r|${x.project}|${x.ref}|${x.at}`, obj: objOf(x.project, x.ref), project: x.project }); }   // (a deployment or a merge of the last four hours)
     }
     // a project that was deployed in the last four hours shows the path of that deployment, whatever its runbook shows now
     for (const proj of this.projects) {
@@ -5602,200 +5669,256 @@ export default class Bhote extends View {
       if (stages) ri.push({ kind: "done", text: proj.title, dots: runbookPhases(stages), right: this.whatOf(last).text || last.label, when: ago(last.time), key: `r|${proj.title}|${deployKey(last)}` });
     }
     specs.push({ id: "runbooks", title: "Runbooks", items: ri.filter((i) => !(i.key in gone)), fig: String(rb.length), sub: rb.length === 1 ? "project" : "projects" });
+    this.dashFigs = specs.map((s) => ({ id: s.id, fig: s.fig, sub: s.sub }));   // (what is at rest: the idle line names it)
     return specs;
   }
 
-  // One tile: its mode (red, active, waiting, recent, idle) from what it holds, and the element.
-  dashTile(t, s) {
-    const now = Date.now();
-    // What the tile shows comes in and goes out in steps (see the end of this method): the tile opens, makes room, the items fade in; and the other way round.
-    // While it leaves it keeps showing what it showed last.
-    const st = ((this.dashAnim ??= {})[s.id] ??= { S: 0, P: 0, O: 0, at: now, last: [] });
-    const has = s.items.length > 0;
-    if (has) st.last = s.items;
-    const src = has ? s.items : st.last;
-    const failed = src.filter((i) => i.kind === "failed"), run = src.filter((i) => i.kind === "running"), wait = src.filter((i) => i.kind === "waiting"), done = src.filter((i) => i.kind === "done");
-    const mode = failed.length ? "red" : run.length ? "active" : wait.length ? "waiting" : done.length ? "recent" : "idle";
-    const allFailed = failed.length > 0 && failed.length === src.length;   // (the whole tile is red only when everything in it failed; one failure is a red box around its row)
-    const open = (_e, cx) => this.setTab(cx, s.id);
-    const accent = allFailed ? t.blocked : run.length ? t.working : wait.length ? t.ansi3 : failed.length ? t.blocked : mode === "active" ? t.working : mode === "waiting" ? t.ansi3 : (t.ansi2 ?? t.done);
-    const red = allFailed;
-    const items = [...failed, ...run, ...wait, ...done];
-    const cap = 5;
-    const ink = red ? "#ffffff" : t.foreground, faint = red ? "#fecdd3" : t.dim;
-    const kindColor = (k) => (k === "failed" ? (red ? "#ffd1d6" : t.blocked) : k === "running" ? (red ? "#fecdd3" : t.working) : k === "done" ? (red ? "#fecdd3" : (t.ansi2 ?? t.done)) : t.ansi3);
-    const chip = (n, label, color) => n ? div().flex_none().text_size(10.5).text_color(red ? "#ffe4e6" : color).child(`${n} ${label}`) : null;
-    // A row: the status dot, the text, at the right what it says; a running row has its own thin bar under the text (one segment per check for a pull
-    // request, a breathing bar when there is no estimate).
-    const short = (sec) => (sec == null ? "" : sec < 60 ? "<1m" : sec < 3600 ? `${Math.round(sec / 60)}m` : `${Math.floor(sec / 3600)}h ${Math.round((sec % 3600) / 60)}m`);
-    const track = red ? "#ffffff2e" : t.border;
-    const segColor = (st) => (st === "failed" ? (red ? "#ffffff" : t.blocked) : st === "running" ? t.working : (t.ansi2 ?? t.done));
-    // a run that goes (a test run, a deployment) is laid out like the card of the Tests page: the round state badge, the title, what it belongs to and when, the bar,
-    // the jobs as chips; at the right the share and the time left. It has its own height (cardH), so the rails still find the row.
-    const cardH = (it) => (it.kind === "running" && it.run ? (it.run.jobs?.length ? 68 : 46) : 0);
-    const cardRow = (it, i) => {
-      const x = it.run, c = red ? "#fecdd3" : t.working;
-      const chips = x.jobs?.length ? h_flex().gap(4).flex_wrap().h(18).overflow_hidden().children(x.jobs.map((j) => { const jc = j.state === "failed" ? t.blocked : j.state === "ok" ? (t.ansi2 ?? t.done) : j.state === "canceled" ? t.dim : t.working;
-        return h_flex().gap(4).items_center().px(6).h(18).rounded(9).text_size(10.5).text_color(t.muted).bg(tint(jc, "1f", t.surface)).border(1).border_color(tint(jc, "55", t.border))
-          .child(j.state === "running" ? div().w(8).flex_none().text_size(9).text_color(WORK).frames(SPIN, 90) : div().w(6).h(6).rounded(3).flex_none().bg(jc)).child(j.label); })) : null;
-      return h_flex().id(`dash-${s.id}-${i}`).w_full().flex_none().gap(10).items_center().py(2)
-        .child(div().w(22).h(22).flex_none().flex().items_center().justify_center().rounded(11).bg(tint(c, "26", t.raised)).border(1).border_color(tint(c, "55", t.border)).child(this.stateIcon(t, x.state, c, 12)))
-        .child(v_flex().flex_1().min_w(0).gap(4)
-          .child(div().h(16).truncate().text_size(12).font_semibold().text_color(ink).child(it.title ?? it.text))
-          .child(div().h(14).truncate().text_size(11).text_color(faint).child(it.meta ?? ""))
-          .child(it.frac != null ? progress(t, it.frac, red ? "#ffffff" : t.working, "100%").bg(track) : div().w_full().h(4).rounded(2).bg(c).opacity(0.3))
-          .when(!!chips, (e) => e.child(chips)))
-        .child(v_flex().flex_none().items_end()
-          .child(div().text_size(11.5).font_semibold().text_color(c).child(it.frac != null ? `${Math.round(it.frac * 100)}%` : "…"))
-          .child(div().text_size(10.5).text_color(faint).child(it.remain != null ? left(it.remain) : "running")));
-    };
-    const row = (it, i) => {
-      if (it.kind === "running" && it.run) return cardRow(it, i);
-      const c = kindColor(it.kind);
-      const pct = Math.max(0, Math.min(100, Math.round((it.frac ?? 0) * 100)));
-      let bar = null;
-      if (it.kind === "running") {
-        if (it.segs?.length) bar = h_flex().w_full().gap(2).items_start().children(it.segs.map((st, i) => v_flex().flex_1().min_w(0).gap(2)   // (a phase: its segment, and under it its caption)
-          .child(div().w_full().h(4).rounded(2).bg(st === "running" ? track : segColor(st)).overflow_hidden()
-            .when(st === "running", (e) => e.child(div().h(4).w(`${Math.round(100 * (it.segFracs?.[i] ?? 0.5))}%`).rounded(2).bg(t.working))))   // (each running check as far as its own estimate)
-          .child(div().w_full().h(12).truncate().text_size(9.5).text_color(st === "failed" ? segColor(st) : faint).child(it.segNames?.[i] ?? ""))));
-        else if (it.frac != null) bar = progress(t, it.frac, red ? "#ffffff" : t.working, "100%").bg(track);
-        else {
-          this.pulsing = true;   // (no estimate: the bar breathes; the panel is drawn again while it is on screen)
-          bar = div().w_full().h(4).rounded(2).bg(red ? "#ffffff" : t.working).opacity(0.28 + 0.3 * (0.5 + 0.5 * Math.sin((Date.now() / 1000) * 2 * Math.PI * 0.6)));
-        }
+  // The dashboard as flows: everything that belongs to one change (a pull request: its path in the runbook, its checks, its tests, its deployments) is one card,
+  // the lanes in the order a change goes, joined by a spine. A row without such an object (a test run of a branch, a deployment of a commit) is a card of its own.
+  // A card is there while something of it runs or failed; what waits or is done of the same change rides along as context.
+  dashFlows(specs) {
+    const RANK = { runbooks: 0, prs: 1, tests: 2, deploys: 3 };
+    const hot = (it) => it.kind === "failed" || it.kind === "running";
+    const by = new Map();
+    // (a workflow with build jobs and a deploy job is read as a test run and as a deployment: the Deploy lane shows it)
+    const deploying = new Set(specs.filter((s) => s.id === "deploys").flatMap((s) => s.items).filter((it) => hot(it) && it.url).map((it) => it.url));
+    for (const s of specs) s.items.forEach((it, n) => {
+      if (!it.obj && !hot(it)) return;
+      if (s.id === "tests" && it.url && deploying.has(it.url)) return;
+      const id = it.obj ?? `${s.id}|${it.key ?? it.text}`;
+      const f = by.get(id) ?? { id, obj: it.obj ?? null, lanes: [] };
+      f.lanes.push({ ...it, lane: s.id, uid: `${id}|${s.id}|${it.key ?? n}` });
+      by.set(id, f);
+    });
+    for (const f of by.values()) if (f.lanes.some((l) => l.lane === "prs" && hot(l))) f.lanes = f.lanes.filter((l) => !l.run?.pr && !l.run?.ofChecks);   // (the checks of a pull request as a test run or as their CircleCI pipeline: its Checks lane shows them already)
+    const out = [...by.values()].filter((f) => f.lanes.some(hot));
+    for (const f of out) {
+      f.lanes.sort((a, b) => (RANK[a.lane] ?? 9) - (RANK[b.lane] ?? 9));
+      const first = f.lanes[0], live = f.lanes.filter((l) => l.kind === "running");
+      if (f.obj) {
+        const named = [f.lanes.find((l) => l.lane === "prs")?.text, ...f.lanes.map((l) => (l.lane === "runbooks" ? l.right : l.title))].find((s) => /^#\d+\s+\S/.test(String(s ?? "")));
+        f.tag = `#${f.obj.split("|").pop()}`;
+        f.title = named ? String(named).replace(/^#\d+\s*/, "") : (f.lanes.find((l) => l.run?.title)?.run.title ?? first.title ?? first.label ?? "");
+      } else {
+        f.tag = "";
+        f.title = first.lane === "runbooks" ? first.text : first.lane === "tests" ? (first.branch || first.project || first.title || first.label) : (first.title ?? first.label ?? first.text);   // (a test run is named by its branch or worktree, the suite is the lane's line)
+        f.suite = first.lane === "tests" ? (first.label ?? "") : "";
       }
-      const done = it.segs?.filter((st) => st !== "running" && st !== "failed").length;
-      const rightText = it.kind === "running" ? [it.segs?.length ? `${done}/${it.segs.length}` : "", it.frac != null ? `${pct}%` : "", short(it.remain)].filter(Boolean).join(" · ") : (it.dots ? "" : it.right ?? "");
-      const hov = !!it.key && this.dashHover === it.key;
-      const boxed = it.kind === "failed" && !red;   // (a failed row in a tile that is otherwise fine: a red box around just that row)
-      return h_flex().id(`dash-${s.id}-${i}`).w_full().flex_none().gap(8).items_start().py(2)
-        .when(boxed, (e) => e.px(6).rounded(8).border(1).border_color("#e5484d").bg("#e5484d1a"))
-        .when(!!it.key, (e) => e.on_hover((h, cx) => { if (h) this.dashHover = it.key; else if (this.dashHover === it.key) this.dashHover = null; cx.notify(); }))
-        .child(it.kind === "running" ? div().mt(3).w(9).flex_none().text_size(10).text_color(red ? "#ffffff" : WORK).frames(SPIN, 90) : div().mt(6).w(6).h(6).rounded(3).flex_none().bg(c))
-        .child(v_flex().flex_1().min_w(0).gap(4)
-          .child(h_flex().gap(8).items_center().h(16)
-            .child(it.dots ? div().w(92).flex_none().truncate().text_size(12).text_color(ink).child(it.text) : div().flex_1().min_w(0).truncate().text_size(12).text_color(ink).child(it.text))
-            .when(!!it.dots, (e) => e.child(h_flex().gap(4).items_center().flex_none().children(it.dots.map((y) => this.stageCircle(t, y.state, 9))))
-              .child(div().flex_1().min_w(0).truncate().pl(4).text_size(11).text_color(faint).child(it.right ?? "")))
-            .when(!it.dots, (e) => e.child(div().flex_none().text_size(10.5).text_color(it.kind === "running" ? faint : c).child(rightText))))
-          .when(!!bar, (e) => e.child(bar)))
-        // the end of the row: when it happened (a finished deployment stays four hours: it says how long ago it was), at the right edge like the count in the head;
-        // the dismiss x takes its place while the pointer is on the row
-        .when(!!it.key || !!(it.dots && it.when), (e) => e.child(h_flex().w(it.dots && it.when ? 100 : 16).h(16).flex_none().items_center().justify_end()
-          .child(hov && it.key
-            ? div().id(`dash-x-${i}`).w(16).h(16).flex_none().flex().items_center().justify_center().rounded(4).text_size(11).cursor_pointer().text_color(faint)
-              .hover((x) => x.bg(red ? "#ffffff2e" : t.hover).text_color(ink))
-              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-              .on_click((_e, cx) => { cx.stop_propagation(); this.dismissDash(it.key, cx); }).child("✕")
-            : it.dots && it.when ? div().flex_none().text_size(10.5).text_color(it.kind === "done" ? c : faint).child(it.when) : div().w(16).h(16).flex_none())));
-    };
-    // The tile in steps. Coming: 1. it opens (S), 2. it makes room for the items (P, the height of the items), 3. the items fade in (O). Going: 1. the items fade
-    // out, 2. the room is taken back, 3. the tile closes (and fades) when nothing is left. A change of the items while it is open only moves P.
-    const rowH = (it) => cardH(it) || (it.kind === "failed" && !red ? 2 : 0) + (it.kind === "running" ? (it.segs?.length ? 28 + (it.segNames ? 14 : 0) : it.frac != null ? 29 : 28) : 20);   // (the bar of `progress` is 5 px, the segments and the breathing bar 4; the captions of the segments 12 + 2)
-    const wantP = has ? 4 + items.slice(0, cap).reduce((a, it) => a + rowH(it), 0) + 4 * (Math.min(items.length, cap) - 1) + (items.length > cap ? 18 : 0) : 0;
-    const dt = Math.min(100, now - st.at);
-    st.at = now;
-    const ease = (x) => x * x * (3 - 2 * x);
-    const toward = (v, to) => { const n = v + (to - v) * (1 - Math.exp(-dt / 110)); return Math.abs(to - n) < 0.6 ? to : n; };
-    let moving = false;
-    if (has) {
-      if (st.S < 1) { st.S = Math.min(1, st.S + dt / 260); moving = true; }
-      else if (Math.abs(wantP - st.P) > 0.1) { st.P = toward(st.P, wantP); moving = true; }
-      else if (st.O < 1) { st.O = Math.min(1, st.O + dt / 240); moving = true; }
-    } else if (st.O > 0) { st.O = Math.max(0, st.O - dt / 220); moving = true; }
-    else if (st.P > 0) { st.P = toward(st.P, 0); moving = true; }
-    else if (st.S > 0) { st.S = Math.max(0, st.S - dt / 260); moving = true; }
-    if (moving) this.animUntil = Math.max(this.animUntil ?? 0, now + 120);   // (the panel is drawn again while a tile moves)
-    if (!has && st.S === 0 && st.P === 0) { st.last = []; return { mode: "idle", el: null }; }
-    const HEAD = 44;   // (border, padding, the head line, padding, border)
-    const card = v_flex().id(`tile-${s.id}`).w_full().flex_none().gap(4).p(12).rounded(12).cursor_pointer().min_w(0)
-      .bg(red ? "#8e1b2c" : t.surface).border(1).border_color(red ? "#e5484d" : t.border).hover((e) => e.bg(red ? "#a3203a" : t.raised)).on_click(open)
-      .child(h_flex().gap(8).items_center().h(18)
-        .child(div().flex_1().min_w(0).truncate().text_size(11).font_semibold().text_color(red ? "#fecdd3" : accent).child(s.title.toUpperCase()))
-        .children([chip(failed.length, "failed", t.blocked), chip(run.length, "running", t.working), chip(wait.length, "waiting", t.ansi3), chip(done.length, "done", t.ansi2 ?? t.done)].filter(Boolean)))
-      .child(v_flex().w_full().gap(4).opacity(ease(st.O))
-        .children(items.slice(0, cap).map(row))
-        .when(items.length > cap, (e) => e.child(div().text_size(10.5).text_color(faint).child(`+${items.length - cap} more`))));
-    // where the rows are in the tile (the middle of each row's first line, from the top of the tile), for the rails that connect the tiles of one object
-    let ry = 1 + 12 + 18 + 4;
-    const rows = items.slice(0, cap).map((it) => { const y = ry + 10; ry += rowH(it) + 4; return { obj: it.obj ?? null, kind: it.kind, y }; });
-    const h = Math.round(ease(st.S) * (HEAD + 2) + st.P), mb = Math.round(8 * ease(st.S));
-    return { mode, h, mb, rows, shown: ease(st.O) >= 1 && ease(st.S) >= 1, el: div().w_full().flex_none().h(h).mb(mb).overflow_hidden().opacity(ease(st.S)).child(card) };
+      const since = Math.min(...live.map((l) => l.since || Infinity));
+      for (const l of f.lanes) l.hold = l.lane === "runbooks" ? !!l.dots?.find((y) => y.state !== "ok")?.parts?.some((p) => p.state === "approval") : l.kind === "waiting" && l.right === "approval";   // (it waits for the user's approval)
+      f.hold = f.lanes.some((l) => l.hold);
+      f.meta = [f.lanes.find((l) => l.machine)?.machine ?? "", [f.lanes.find((l) => l.project)?.project ?? (f.obj ? f.obj.split("|")[0] : "")].find((p) => p !== f.title) ?? "", first.lane === "runbooks" && !f.obj ? first.right : "",
+        ...[f.lanes.find((l) => l.branch)?.branch].filter((b) => b && b !== f.title).map((b) => `⎇ ${b}`), Number.isFinite(since) ? `since ${clock(since)}` : ""].filter(Boolean).join(" · ");
+      f.url = f.lanes.find((l) => l.lane === "prs" && l.url)?.url ?? (f.lanes.length === 1 ? first.url ?? "" : "");
+      f.failed = f.lanes.filter((l) => l.kind === "failed").length;
+      f.running = live.length;
+      f.allFailed = f.failed === f.lanes.length;
+      const rem = live.filter((l) => l.remain != null).map((l) => l.remain), fr = live.filter((l) => l.frac != null).map((l) => l.frac);
+      f.remain = rem.length ? Math.max(...rem) : null;
+      f.frac = fr.length ? fr.reduce((a, b) => a + b, 0) / fr.length : null;
+    }
+    return out;
   }
 
-  // Nothing to show on the dashboard (no run, nothing red, nothing that waits): a line to smile about; it changes every half hour.
+  // One lane of a flow: its node on the spine, what it is (Runbook, Checks, Tests, Deploy), where it stands in words, and under that what shows it (the stages of the
+  // runbook as a line of stops, the checks as segments, a bar, the jobs as chips). Answers the element and its height (the card comes in and goes out by it).
+  dashLane(t, f, it, i, n) {
+    const green = t.ansi2 ?? t.done, red = t.blocked, gold = t.working;
+    const c = it.kind === "failed" ? red : it.kind === "running" ? gold : it.kind === "done" ? green : t.ansi3;
+    const pct = (x) => `${Math.max(0, Math.min(100, Math.round((x ?? 0) * 100)))}%`;
+    const short = (sec) => (sec == null ? "" : sec < 60 ? "<1m" : sec < 3600 ? `${Math.round(sec / 60)}m` : `${Math.floor(sec / 3600)}h ${Math.round((sec % 3600) / 60)}m`);
+    const openUrl = (url) => (_e, cx) => { cx.stop_propagation(); exec("open", [url]).catch(() => {}); };
+    const track = tint(gold, "30", t.border);
+    const word = { failed: "failed", running: "running", waiting: "waiting", done: "done" }[it.kind];
+    let main = "", right = it.kind === "running" ? [it.frac != null ? pct(it.frac) : "", n > 1 ? short(it.remain) : ""].filter(Boolean).join(" · ") : (it.when ?? "");
+    const extra = []; let h = 16;
+    const add = (el, eh, gap) => { extra.push(div().w_full().flex_none().h(gap + eh).pt(gap).child(el)); h += gap + eh; };
+    const bar = () => {
+      if (it.frac != null) return div().w_full().h(5).rounded(3).bg(track).overflow_hidden().child(div().h(5).w(pct(it.frac)).rounded(3).bg(gold));
+      this.pulsing = true;   // (no estimate: the bar breathes; the panel is drawn again while it is on screen)
+      return div().w_full().h(5).rounded(3).bg(gold).opacity(0.28 + 0.3 * (0.5 + 0.5 * Math.sin((Date.now() / 1000) * 2 * Math.PI * 0.6)));
+    };
+    if (it.lane === "runbooks" && it.dots?.length) {
+      // the path: one stop per phase on a line; the line is green as far as the change has come, the stop it is at says so in the lane's words
+      const ph = it.dots, at = ph.find((y) => y.state !== "ok");
+      const waits = at?.parts?.some((p) => p.state === "approval");
+      main = !at ? "All stages done" : `${at.name}${at.note ? ` ${at.note}` : ""} ${at.state === "failed" ? "failed" : waits ? "waits for approval" : at.state === "running" ? "running" : "is next"}`;
+      const line = (on, shown) => div().flex_1().h(2).when(shown, (e) => e.bg(on ? tint(green, "b0", green) : t.border));
+      add(h_flex().w_full().items_start().children(ph.map((y, k) => v_flex().id(`dstop-${it.uid}-${k}`).flex_1().min_w(0).gap(2)
+        .tooltip(`${y.name}${y.note ? ` ${y.note}` : ""}: ${y.parts?.length > 1 ? y.parts.map((p) => `${p.name} ${p.state}`).join(", ") : y.state === "ok" ? "done" : y.state}`)
+        .child(h_flex().w_full().h(12).items_center()
+          .child(line(k > 0 && ph[k - 1].state === "ok", k > 0))
+          .child(div().flex_none().px(3).child(this.stageCircle(t, waits && y === at ? "approval" : y.state, 10)))
+          .child(line(y.state === "ok", k < ph.length - 1)))
+        .child(div().w_full().h(16).truncate().text_center().text_size(9.5).text_color(y.state === "failed" ? red : y === at ? (y.state === "running" ? gold : t.foreground) : y.state === "ok" ? t.muted : t.dim).child(y.name)))), 30, 6);
+    } else if (it.lane === "prs") {
+      const segs = it.segs ?? [], tot = segs.length, bad = segs.filter((s) => s === "failed").length, ok = segs.filter((s) => s === "ok" || s === "skipped").length;
+      main = it.kind === "waiting" ? (it.right ?? "") : !tot ? (it.right ?? word) : bad ? `${bad} of ${tot} failed` : `${ok} of ${tot} passed`;
+      if (it.kind === "waiting" && tot) right = `${ok}/${tot}`;
+      if (tot) {
+        // the checks: one segment each (a running one filled as far as its own estimate); up to five carry their names, more name only what failed or still runs
+        const named = tot <= 5, sc = (s) => (s === "failed" ? red : s === "running" ? gold : s === "skipped" ? t.dim : green);
+        add(h_flex().w_full().gap(named ? 3 : 2).items_start().children(segs.map((s, k) => v_flex().id(`dseg-${it.uid}-${k}`).flex_1().min_w(0).gap(2)
+          .tooltip(`${it.segFull?.[k] || it.segNames?.[k] || "check"}: ${s === "ok" ? "passed" : s}${it.segUrls?.[k] ? " (click opens it)" : ""}`)
+          .when(!!it.segUrls?.[k], (e) => e.cursor_pointer().on_click(openUrl(it.segUrls[k])))
+          .child(div().w_full().h(5).rounded(3).bg(s === "running" ? track : sc(s)).overflow_hidden()
+            .when(s === "running", (e) => e.child(div().h(5).w(pct(it.segFracs?.[k] ?? 0.5)).rounded(3).bg(gold))))
+          .when(named, (e) => e.child(div().w_full().h(16).truncate().text_size(9.5).text_color(s === "failed" ? red : s === "running" ? t.muted : t.dim).child(it.segNames?.[k] ?? ""))))), named ? 23 : 5, 5);
+        if (!named) {
+          const of = (st) => segs.map((s, k) => (s === st ? it.segNames?.[k] : null)).filter(Boolean);
+          const fl = of("failed"), rn = of("running");
+          if (fl.length || rn.length) add(h_flex().w_full().h(16).gap(8).text_size(9.5).overflow_hidden()
+            .when(fl.length > 0, (e) => e.child(div().flex_shrink().min_w(0).truncate().text_color(red).child(`failed: ${fl.join(", ")}`)))
+            .when(rn.length > 0, (e) => e.child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(`running: ${rn.join(", ")}`))), 16, 3);
+        }
+      }
+    } else {
+      // a run (a test run, a deployment): what it is unless the card's head says that already, its bar, its jobs as chips
+      const jobs = it.run?.jobs ?? [], own = it.label && it.label !== f.title ? it.label : (it.title && it.title !== f.title && f.obj == null ? it.title : "");
+      main = it.run?.pr || !own ? (jobs.length === 1 ? jobs[0].label : jobs.length ? `${jobs.length} jobs` : it.kind === "waiting" ? (it.right ?? word) : word[0].toUpperCase() + word.slice(1)) : own;
+      if (it.kind === "waiting" && own) right = it.right ?? "";
+      if (it.kind === "done" && !right) right = it.right ?? "";
+      if (it.kind === "running") {
+        add(bar(), 5, 5);
+        if (jobs.length > 1) add(h_flex().w_full().gap(4).h(18).overflow_hidden().children(jobs.map((j) => { const jc = j.state === "failed" ? red : j.state === "ok" ? green : j.state === "canceled" ? t.dim : gold;
+          return h_flex().flex_none().gap(4).items_center().px(6).h(18).rounded(9).text_size(10.5).text_color(j.state === "failed" ? red : t.muted).bg(tint(jc, "1a", t.surface)).border(1).border_color(tint(jc, "4d", t.border))
+            .child(j.state === "running" ? div().w(8).flex_none().text_size(9).text_color(WORK).frames(SPIN, 90) : div().w(6).h(6).rounded(3).flex_none().bg(jc)).child(j.label); })), 18, 6);
+      }
+    }
+    const H = h + 10;
+    // the spine: the lane's node, and the line that comes from the lane above and goes on to the one below (green behind what is done)
+    const rail = (on) => (on ? tint(green, "b0", green) : t.border);
+    const node = it.kind === "running" && !it.hold ? div().w(14).h(14).flex_none().flex().items_center().justify_center().text_size(11).text_color(WORK).frames(SPIN, 90)
+      : div().w(14).h(14).flex_none().flex().items_center().justify_center().child(this.icon(t, it.hold ? "approval" : it.kind === "failed" ? "failed" : it.kind === "done" ? "ok" : "waiting", it.hold ? t.ansi3 : c, 13));
+    const spine = v_flex().w(14).flex_none().items_center()
+      .child(div().w(2).h(5).flex_none().when(i > 0, (e) => e.bg(rail(f.lanes[i - 1].kind === "done"))))
+      .child(node)
+      .child(div().w(2).h(H - 19).flex_none().when(i < n - 1, (e) => e.bg(rail(it.kind === "done"))));
+    const hov = this.dashHover === it.uid;
+    const tool = (id, glyph, tip, fn) => div().id(id).w(16).h(16).flex_none().flex().items_center().justify_center().rounded(4).text_size(11).cursor_pointer().text_color(t.dim)
+      .hover((x) => x.bg(t.hover).text_color(t.foreground)).tooltip(tip).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(fn).child(glyph);
+    const tools = hov ? [it.url ? tool(`dopen-${it.uid}`, "↗", "Open in the browser", openUrl(it.url)) : null,
+      it.key ? tool(`dx-${it.uid}`, "✕", "Hide this row until its state changes", (_e, cx) => { cx.stop_propagation(); this.dismissDash(it.key, cx); }) : null].filter(Boolean) : [];
+    const LABEL = { runbooks: "Runbook", prs: "Checks", tests: "Tests", deploys: "Deploy" };
+    const el = h_flex().id(`dlane-${it.uid}`).w_full().flex_none().h(H).gap(8).items_start().px(8).rounded(7).cursor_pointer()
+      .when(it.kind === "failed" && !f.allFailed, (e) => e.bg(tint(red, "16", t.surface)))
+      .hover((e) => e.bg(f.allFailed ? tint(red, "24", t.raised) : t.raised))
+      .on_hover((on, cx) => { if (on) this.dashHover = it.uid; else if (this.dashHover === it.uid) this.dashHover = null; cx.notify(); })
+      .on_click(this.guard((_e, cx) => this.setTab(cx, it.lane)))
+      .child(spine)
+      .child(v_flex().flex_1().min_w(0).pt(5)
+        .child(h_flex().w_full().h(16).gap(6).items_center()
+          .child(div().w(46).flex_none().text_size(10.5).text_color(t.dim).child(LABEL[it.lane] ?? ""))
+          .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(it.kind === "failed" ? red : it.kind === "done" ? t.muted : t.foreground).child(main))
+          .children(tools.length ? tools : right ? [div().flex_none().text_size(10.5).text_color(it.kind === "running" ? gold : t.dim).child(right)] : []))
+        .children(extra));
+    return { el, h: H };
+  }
+
+  // One flow as a card: the head (the number and title of the change, where it belongs, how long it still takes) and its lanes.
+  dashCard(t, f) {
+    const green = t.ansi2 ?? t.done, red = t.blocked, gold = t.working;
+    // a single run (no pull request, no further lane) is a compact framed row, no card: failed with a red mark and when, running with its progress on a thin line
+    if (f.lanes.length === 1 && !f.obj && f.lanes[0].lane !== "runbooks") {
+      const it = f.lanes[0], hov = this.dashHover === it.uid, bad = it.kind === "failed";
+      const open = (url) => (_e, cx) => { cx.stop_propagation(); exec("open", [url]).catch(() => {}); };
+      const tool = (id, glyph, tip, fn) => div().id(id).w(18).h(18).flex_none().flex().items_center().justify_center().rounded(5).text_size(11).cursor_pointer().text_color(t.dim)
+        .hover((x) => x.bg(t.hover).text_color(t.foreground)).tooltip(tip).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(fn).child(glyph);
+      const tools = hov ? [it.url ? tool(`dopen-${it.uid}`, "↗", "Open in the browser", open(it.url)) : null,
+        it.key ? tool(`dx-${it.uid}`, "✕", "Hide this row until its state changes", (_e, cx) => { cx.stop_propagation(); this.dismissDash(it.key, cx); }) : null].filter(Boolean) : [];
+      const name = bad ? f.title || f.suite : [...new Set([f.title, f.suite].filter(Boolean))].join(" · ");
+      const sub = bad ? [f.meta, f.suite].filter(Boolean).join(" · ") : f.meta;
+      const fig = bad ? it.when || "failed" : [it.frac != null ? `${Math.round(Math.max(0, Math.min(1, it.frac)) * 100)}%` : "", it.remain != null ? left(it.remain) : ""].filter(Boolean).join(" · ");   // (no figure, no word: the spinner says that it runs)
+      let bar = null;
+      if (!bad && it.frac != null) bar = div().w_full().h(3).rounded(2).bg(tint(gold, "30", t.border)).overflow_hidden().child(div().h(3).w(`${Math.round(Math.max(0, Math.min(1, it.frac)) * 100)}%`).rounded(2).bg(gold));
+      else if (!bad) { this.pulsing = true; bar = div().w_full().h(3).rounded(2).bg(gold).opacity(0.28 + 0.3 * (0.5 + 0.5 * Math.sin((Date.now() / 1000) * 2 * Math.PI * 0.6))); }
+      // one line (the name, dimmed where and since when, the figure) in a frame as the cards have, the bar of a running one under it: 34 high, 40 with the bar
+      const H = bad ? 34 : 40;
+      const el = v_flex().id(`dcard-${f.id}`).w_full().flex_none().h(H).px(10).gap(3).justify_center().rounded(10).min_w(0).cursor_pointer()
+        .bg(bad ? tint(red, "12", t.surface) : t.surface).border(1).border_color(bad ? tint(red, "55", t.border) : tint(gold, "47", t.border))
+        .hover((e) => e.bg(bad ? tint(red, "20", t.raised) : t.raised))
+        .on_hover((on, cx) => { if (on) this.dashHover = it.uid; else if (this.dashHover === it.uid) this.dashHover = null; cx.notify(); })
+        .on_click(this.guard((_e, cx) => this.setTab(cx, it.lane)))
+        .child(h_flex().w_full().flex_none().h(20).gap(8).items_center()
+          .child(div().w(14).h(14).flex_none().flex().items_center().justify_center().child(bad ? this.icon(t, "failed", red, 13) : div().text_size(11).text_color(WORK).frames(SPIN, 90)))
+          .child(div().flex_shrink(1).min_w(0).truncate().text_size(12).font_semibold().text_color(t.foreground).child(name))
+          .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(sub))
+          .child(tools.length ? h_flex().flex_none().gap(2).children(tools) : div().flex_none().text_size(10.5).text_color(bad ? red : gold).child(fig)))
+        .when(!!bar, (e) => e.child(div().w_full().flex_none().child(bar)));
+      return { el, h: H };
+    }
+    const cap = 5, shown = f.lanes.slice(0, cap);
+    const lanes = shown.map((it, i) => this.dashLane(t, f, it, i, shown.length));
+    const c = f.failed && !f.running ? red : f.running ? gold : green;
+    const chips = [f.failed ? div().flex_none().px(6).h(16).rounded(8).flex().items_center().text_size(10.5).font_semibold().text_color(red).bg(tint(red, "1f", t.raised)).child(`${f.failed} failed`) : null,
+      f.running ? div().flex_none().text_size(10.5).font_semibold().text_color(gold).child(f.remain != null ? left(f.remain) : f.frac != null ? `${Math.round(f.frac * 100)}%` : f.hold ? "needs approval" : "running") : null].filter(Boolean);
+    const go = this.guard((_e, cx) => { if (f.url) exec("open", [f.url]).catch(() => {}); else this.setTab(cx, f.lanes[0].lane); });
+    const head = v_flex().w_full().flex_none().px(8).gap(2)
+      .child(h_flex().w_full().h(18).gap(6).items_center()
+        .child(h_flex().id(`dflow-${f.id}`).flex_1().min_w(0).gap(6).items_center().cursor_pointer().text_color(t.foreground).hover((e) => e.text_color(t.accent))
+          .tooltip(f.url ? "Open in the browser" : "Show its page").on_click(go)
+          .when(!!f.tag, (e) => e.child(div().flex_none().text_size(12.5).font_semibold().text_color(c).child(f.tag)))
+          .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_semibold().child(f.title || f.meta)))
+        .children(chips))
+      .child(div().w_full().h(14).truncate().text_size(10.5).text_color(t.dim).child(f.title ? f.meta : ""));
+    const more = f.lanes.length - shown.length;
+    const h = 2 + 20 + 34 + 6 + lanes.reduce((a, l) => a + l.h, 0) + (more > 0 ? 16 : 0);
+    const el = v_flex().id(`dcard-${f.id}`).w_full().flex_none().py(10).px(4).gap(6).rounded(12).min_w(0)
+      .bg(f.allFailed ? tint(red, "1c", t.surface) : t.surface).border(1).border_color(f.allFailed ? tint(red, "b0", red) : f.failed ? tint(red, "66", t.border) : f.running ? tint(gold, "47", t.border) : t.border)
+      .child(head)
+      .child(v_flex().w_full().flex_none().children(lanes.map((l) => l.el))
+        .when(more > 0, (e) => e.child(div().h(16).pl(30).text_size(10.5).text_color(t.dim).child(`+${more} more`))));
+    return { el, h };
+  }
+
+  // What the head of the section says at its right end: how many changes failed, how many run (also while the section is folded).
+  dashCounts(t, flows) {
+    const bad = flows.filter((f) => f.failed).length, live = flows.filter((f) => f.running).length;
+    return [bad ? h_flex().flex_none().gap(4).items_center().text_size(10.5).text_color(t.blocked).child(div().w(6).h(6).rounded(3).flex_none().bg(t.blocked)).child(`${bad} failed`) : null,
+      live ? h_flex().flex_none().gap(4).items_center().text_size(10.5).text_color(t.working).child(div().w(8).flex_none().text_size(9).text_color(WORK).frames(SPIN, 90)).child(`${live} running`) : null].filter(Boolean);
+  }
+
+  // Nothing to show on the dashboard (no run, nothing red): a line to smile about (it changes every half hour), and under it what is at rest, each a way to its page.
   dashIdle(t) {
     const lines = ["All quiet. Even the CI went home.", "Nothing building, nothing burning. Suspicious.", "No red, no running, no waiting. Enjoy it while it lasts.",
       "The pipelines are asleep. Do not wake them.", "Zero fires. Someone should write that down.", "Tests: resting. Deploys: resting. And you?",
       "Radio silence from every system. Probably fine.", "Nothing to do here. Go touch some grass."];
     const line = lines[Math.floor(Date.now() / 1800000) % lines.length];
+    const fig = Object.fromEntries((this.dashFigs ?? []).map((s) => [s.id, s]));
+    const n = Number(fig.prs?.fig);
+    const rest = [n > 0 ? ["prs", `${n} pull request${n === 1 ? "" : "s"} open`] : null, /^[1-9]/.test(fig.tests?.fig ?? "") ? ["tests", `${fig.tests.fig.replace(" passed", "")} test run${/^1 /.test(fig.tests.fig) ? "" : "s"} passed`] : null,
+      fig.deploys && fig.deploys.fig !== "–" ? ["deploys", fig.deploys.fig === "deployed" ? "last deployment is live" : `last deployment ${fig.deploys.fig}`] : null].filter(Boolean);
     return div().id("dash-idle").w_full().flex_none().px(10).pt(4).pb(10)
-      .child(div().w_full().py(14).px(12).rounded(12).border(1).border_color(t.border).flex().items_center().justify_center()
-        .child(div().italic().font_family("Helvetica Neue").text_size(12.5).text_color(t.dim).child(line)));
+      .child(v_flex().w_full().py(12).px(12).gap(6).rounded(12).border(1).border_color(t.border).items_center()
+        .child(div().italic().font_family("Helvetica Neue").text_size(12.5).text_color(t.dim).child(line))
+        .when(rest.length > 0, (e) => e.child(h_flex().gap(12).flex_wrap().justify_center().children(rest.map(([id, text]) => div().id(`dash-rest-${id}`).flex_none().cursor_pointer().text_size(10.5).text_color(t.dim)
+          .hover((x) => x.text_color(t.foreground)).on_click(this.guard((_e, cx) => this.setTab(cx, id))).child(text))))));
   }
 
-  dashboardView(t) {
-    const built = this.dashSpecs(t).map((s) => ({ ...s, items: s.items.filter((i) => i.kind === "failed" || i.kind === "running") })).map((s, n) => ({ ...this.dashTile(t, s), n, id: s.id }));   // (only what runs and what failed)
-    // The order: what is on fire first (red, then running, waiting, recent), and the tiles that hold the same object (a pull request in Pull requests, Deployments and
-    // Runbooks) next to each other, in the way a change goes (pull requests, deployments, tests, runbooks), so that their rail does not run past a tile that has nothing to
-    // do with it. A group goes where its most urgent tile would; equal ones keep the order they always had.
-    const live = built.filter((b) => b.el && (b.mode === "red" || b.mode === "active"));   // (a tile that is closed is not there: its tab is one click away in the tab bar)
-    const sev = { red: 0, active: 1, waiting: 2, recent: 3, idle: 4 };
-    const root = live.map((_b, i) => i);
-    const find = (i) => (root[i] === i ? i : (root[i] = find(root[i])));
-    const owner = new Map();
-    live.forEach((b, i) => { for (const r of b.rows ?? []) { if (!r.obj) continue; if (owner.has(r.obj)) root[find(i)] = find(owner.get(r.obj)); else owner.set(r.obj, i); } });
-    const groups = new Map();
-    live.forEach((b, i) => { const g = groups.get(find(i)) ?? { sev: 9, n: 99, tiles: [] }; g.sev = Math.min(g.sev, sev[b.mode] ?? 4); g.n = Math.min(g.n, b.n); g.tiles.push(b); groups.set(find(i), g); });
-    // a fixed order, the way a change goes (the runbook holds it together; then the pull request, its tests, its deployments): the tiles do not jump when a state changes
-    // (red shows by its colour), and the rails join neighbours
-    const RANK = { runbooks: 0, prs: 1, tests: 2, deploys: 3 };
-    const big = [...groups.values()].flatMap((g) => g.tiles.map((b) => ({ ...b, linked: g.tiles.length > 1 }))).sort((a, b) => (RANK[a.id] ?? 9) - (RANK[b.id] ?? 9) || a.n - b.n);
-    // a tile that lies between two tiles of one rail sits in at the same depth (the rail runs past it in the margin)
-    for (let i = 0; i < big.length; i++) {
-      if (!big[i].linked) continue;
-      let j = big.length - 1;
-      while (j > i && !(big[j].linked && root[find(live.indexOf(live.find((q) => q.id === big[j].id)))] === root[find(live.indexOf(live.find((q) => q.id === big[i].id)))])) j--;
-      for (let k = i + 1; k < j; k++) big[k].linked = true;
+  // The cards of the flows. They keep the order they came in (a change of state does not make them jump: it shows by its colour); a card comes in by growing
+  // to its height and fading in, and leaves the other way round, showing what it showed last.
+  dashboardView(t, flows) {
+    flows ??= this.dashFlows(this.dashSpecs(t));
+    const now = Date.now(), anim = (this.flowAnim ??= new Map());
+    const live = new Set(flows.map((f) => f.id));
+    for (const f of flows) { const a = anim.get(f.id) ?? { S: 0, at: now, seq: (this.flowSeq = (this.flowSeq ?? 0) + 1) }; a.flow = f; a.on = true; anim.set(f.id, a); }
+    let moving = false;
+    for (const [id, a] of anim) {
+      const dt = Math.min(100, now - a.at); a.at = now;
+      if (!live.has(id)) a.on = false;
+      if (a.on && a.S < 1) { a.S = Math.min(1, a.S + dt / 280); moving = true; }
+      else if (!a.on) { a.S = Math.max(0, a.S - dt / 240); if (a.S === 0) anim.delete(id); else moving = true; }
     }
-    if (!big.length) return null;
-    return v_flex().flex_none().relative().px(10).pt(4).pb(2).children(big.map((b) => (b.linked ? div().w_full().flex_none().pl(DASH_GUTTER - 10).child(b.el) : b.el))).children(this.dashRails(t, big));   // (only a tile that hangs on a rail sits further in)
-  }
-
-  // The tiles that hold the same object (a pull request: its row in Pull requests, its pipeline in Deployments, its path in Runbooks) are tied together by a rail
-  // in the left margin: a line from the first of its rows to the last: it leaves the tile to the left, bends down in the margin and bends back (round corners, no dots). Its colour is the state of the object: red when one of its rows
-  // failed, orange while one runs, else green. Only when the tiles stand still (the rows are where they are drawn).
-  dashRails(t, tiles) {
-    const tops = []; let y = 4;
-    for (const b of tiles) { tops.push(y); y += b.h + b.mb; }
-    const objs = new Map();
-    tiles.forEach((b, i) => { if (!b.shown) return; for (const r of b.rows) { if (!r.obj) continue; (objs.get(r.obj) ?? objs.set(r.obj, []).get(r.obj)).push({ i, y: tops[i] + r.y, kind: r.kind }); } });
-    const out = []; let lane = 0;
-    for (const pts of objs.values()) {
-      if (new Set(pts.map((q) => q.i)).size < 2 || lane > 2) continue;
-      const kinds = pts.map((q) => q.kind);
-      const color = kinds.includes("failed") ? t.blocked : kinds.includes("running") ? t.working : kinds.includes("waiting") ? t.ansi3 : (t.ansi2 ?? t.done);
-      const x = 6 + lane * 7; lane += 1;   // (up to three rails side by side in the margin)
-      const y0 = Math.min(...pts.map((q) => q.y)), y1 = Math.max(...pts.map((q) => q.y));
-      // one line: from the first row it leaves the tile to the left, bends down in the margin and bends back to the last row. Only the parts that are known to show (rounded
-      // elements with a fill): bars, and the two bends as a row of small dots along a quarter circle.
-      const T = 3;                                                       // (the thickness of the line)
-      const xr = x + T / 2, xe = x + (DASH_GUTTER - x - 1);              // (the middle of the vertical line, and where the line ends at the tile)
-      const r = Math.max(4, Math.min(12, Math.floor((y1 - y0) / 2)));
-      const bar = (l, tp, bw, bh) => out.push(div().absolute().left(l).top(tp).w(bw).h(bh).bg(color));
-      bar(xr + r, y0 - T / 2, xe - xr - r, T);                           // (out of the first row)
-      bar(xr + r, y1 - T / 2, xe - xr - r, T);                           // (back into the last row)
-      if (y1 - y0 - 2 * r > 0) bar(x, y0 + r, T, y1 - y0 - 2 * r);      // (down the margin)
-      const N = Math.ceil(r * 3);                                        // (dots closer than a pixel: the bends are smooth)
-      for (let k = 0; k <= N; k++) {
-        const a = Math.PI + (Math.PI / 2) * (k / N), c = Math.cos(a) * r, sn = Math.sin(a) * r;   // (the top bend: from the left of the circle up to its top)
-        out.push(div().absolute().left(xr + r + c - T / 2).top(y0 + r + sn - T / 2).w(T).h(T).rounded(T / 2).bg(color));
-        out.push(div().absolute().left(xr + r + c - T / 2).top(y1 - r - sn - T / 2).w(T).h(T).rounded(T / 2).bg(color));   // (the bottom bend, mirrored)
-      }
-      for (const q of pts) if (q.y > y0 + 0.5 && q.y < y1 - 0.5) bar(x, q.y - T / 2, xe - x, T);   // (a row in between joins the line)
-    }
-    return out;
+    if (moving) this.animUntil = Math.max(this.animUntil ?? 0, now + 120);   // (the panel is drawn again while a card moves)
+    const all = [...anim.values()].sort((a, b) => a.seq - b.seq);
+    if (!all.length) return null;
+    const cap = 6, ease = (x) => x * x * (3 - 2 * x);
+    const cards = all.slice(0, cap).map((a) => {
+      const { el, h } = this.dashCard(t, a.flow), e = ease(a.S);
+      return a.S >= 1 ? div().w_full().flex_none().mb(8).child(el) : div().w_full().flex_none().h(Math.round(h * e)).mb(Math.round(8 * e)).overflow_hidden().opacity(e).child(el);
+    });
+    return v_flex().id("dash-flows").flex_none().px(10).pt(4).pb(2).children(cards)
+      .when(all.length > cap, (e) => e.child(div().px(12).pb(8).text_size(10.5).text_color(t.dim).child(`+${all.length - cap} more changes in motion`)));
   }
 
   // The Tasks section's head (in the Tasks tab): its caption on a divider with "select all" as a link, with a pick the Actions button, the total count at the
@@ -5956,10 +6079,11 @@ export default class Bhote extends View {
     // the Dashboard section: only what runs and what failed, as tiles (the caption folds the whole section)
     let dashShut = false;
     try { dashShut = shared("bhote.dashShut") === true; } catch (_e) { dashShut = false; }
-    const dashHead = this.sectionHead(t, "dash-head", "Dashboard", dashShut, this.guard((_e, cx) => { setShared("bhote.dashShut", !dashShut); cx.notify(); }));
+    const flows = this.dashFlows(this.dashSpecs(t));
+    const dashHead = this.sectionHead(t, "dash-head", "Dashboard", dashShut, this.guard((_e, cx) => { setShared("bhote.dashShut", !dashShut); cx.notify(); }), this.dashCounts(t, flows));
     const list = this.right();
     const topicsHead = this.topicsHead(t);
-    const tiles = dashShut ? null : this.dashboardView(t);
+    const tiles = dashShut ? null : this.dashboardView(t, flows);
     return v_flex().id("home-root").size_full().bg(t.chrome)
       .child(this.tabBar(t))
       .child(dashHead).children(dashShut ? [] : [tiles ?? this.dashIdle(t)]).child(topicsHead).children(this.adding ? [this.addRow(t)] : [])
